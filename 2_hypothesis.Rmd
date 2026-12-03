@@ -8,3 +8,306 @@ date: "2026-11-25"
 knitr::opts_chunk$set(echo = TRUE)
 ```
 
+# Data
+
+```{r load}
+library(tidyverse)
+library(car)      # voor vif()
+
+meta <- read_csv("results/metadata_clean.csv",
+                 col_types = cols(olink_batch_id = col_character()))
+npx  <- read_csv("results/olink_merged_unfiltered.csv")
+
+# een CSV-bestand onthoudt geen factoren, dus opnieuw instellen
+meta <- meta %>%
+  mutate(subject.ageGroup = factor(subject.ageGroup,
+                                   levels = c("Young Adult", "Older Adult")),
+         subject.biologicalSex = as.factor(subject.biologicalSex),
+         cmv_status = as.factor(cmv_status),
+         olink_batch_id = as.factor(olink_batch_id))
+```
+
+The samples of one donor are not independent, so we use one timepoint per
+donor: Flu Year 1 Day 0 (the baseline used in the paper).
+
+```{r d0}
+d0 <- meta %>%
+  filter(sample.visitName == "Flu Year 1 Day 0") %>%
+  left_join(npx, by = "sample_kit_id")
+
+nrow(d0)                               # verwacht: 92
+n_distinct(d0$subject.subjectGuid)     # verwacht: 92 (één sample per persoon)
+```
+
+# Hypothesis 1: GDF15 and kidney function
+
+**Research question:** Does GDF15 differ between young and older adults, independent of kidney function (creatinine), after adjusting for sex, CMV status and batch?
+
+## Data check
+
+```{r gdf15-check}
+sum(is.na(d0$GDF15))              # verwacht: 0
+sum(is.na(d0$chem.creatinine))    # verwacht: 0
+table(d0$subject.ageGroup)        # verwacht: 47 jong, 45 oud
+```
+
+## Exploration
+
+```{r gdf15-describe}
+d0 %>%
+  group_by(subject.ageGroup) %>%
+  summarise(n          = n(),
+            mean_GDF15 = mean(GDF15),
+            sd_GDF15   = sd(GDF15),
+            mean_crea  = mean(chem.creatinine),
+            sd_crea    = sd(chem.creatinine))
+```
+GFD15 is duidelijk hoger bij ouderen -> 0,65 NPX (0,35)-(-0,31) -> log2-schaal: 1,6x meer GDF15 bij ouderen
+Spreiding is in beiden groepen gelijk
+Creatine verschilt nauwelijks -> nierfunctie kan leeftijdsverschil in GDF15 niet verklaren
+
+```{r gdf15-plots}
+# GDF15 per leeftijdsgroep
+ggplot(d0, aes(x = subject.ageGroup, y = GDF15)) +
+  geom_boxplot(outlier.shape = NA) +
+  geom_jitter(width = 0.15, size = 1.5, alpha = 0.6) +
+  labs(x = "Age group", y = "GDF15 (NPX)",
+       title = "GDF15 at Flu Year 1 Day 0") +
+  theme_classic()
+
+# GDF15 versus creatinine, gekleurd per leeftijdsgroep
+ggplot(d0, aes(x = chem.creatinine, y = GDF15, colour = subject.ageGroup)) +
+  geom_point(size = 1.5) +
+  geom_smooth(method = "lm", se = FALSE) +
+  labs(x = "Creatinine (mg/dL)", y = "GDF15 (NPX)", colour = "Age group") +
+  theme_classic()
+```
+-duidelijk leefstijdseffect op GDF15 (ouderen hebben meer GDF15)
+-jongeren en ouderen hebben vergelijkbare creatine ; zelfde bereik x-as
+-interactie tussen leeftijd en creatine: effect van nierfunctie op GDF15 hangt af van leeftijdsgroep
+
+```{r gdf15-confounder}
+# hangt creatinine samen met leeftijdsgroep?
+t.test(chem.creatinine ~ subject.ageGroup, data = d0)
+
+# hangt creatinine samen met GDF15?
+cor.test(d0$GDF15, d0$chem.creatinine, method = "spearman", exact = FALSE)
+```
+1) jongeren en ouderen hebben dezelfde nierfunctie
+2) GDF15 en creatine hangen zwak en niet-significant samen
+Conclusie: creatine is geen echte confounder (hangt niet samen met leeftijd en met GDF15) -> verwacht dat leeftijdseffect gelijk blijft
+
+## Model
+
+We compare a model without and with creatinine. If kidney function explained
+the age effect, the age coefficient would become smaller in model 2.
+
+```{r gdf15-models}
+m1 <- lm(GDF15 ~ subject.ageGroup + subject.biologicalSex + cmv_status +
+           olink_batch_id, data = d0)
+
+m2 <- lm(GDF15 ~ subject.ageGroup + chem.creatinine + subject.biologicalSex +
+           cmv_status + olink_batch_id, data = d0)
+
+summary(m1)
+summary(m2)
+
+confint(m1)
+confint(m2)
+```
+
+Conclusie: het leeftijdseffect verandert nauwelijks (0,64 nr 0,63) als je creatine toevoegt en R^2 stijgt maar met 0,02. Creatine verklaart het leeftijdseffect niet
+ANTWOORD OP ONDERZOEKSVRAAG
+
+
+## Assumptions
+
+```{r gdf15-assumptions, fig.height=7}
+par(mfrow = c(2, 2))   # 4 figuren in een raster van 2 x 2
+plot(m2)
+par(mfrow = c(1, 1))   # terug naar 1 figuur
+
+# multicollineariteit (zoals in de Statistics-practicum)
+library(car)
+vif(m2)
+```
+1) residuals vs fitted: rode lijn ligt rond 0 -> lineariteit en gelijke spreiding in orde
+2) Q-Q residuals: bijna alle punten op diagonale lijn -> normaliteit grotendeels in orde
+3) scale-location: rode lijn is ongeveer horizontaal (licht stijgen aan rechterkant) -> gelijke spreiding in orde
+4) residuals vs leverage: alle punten ruim binnen stippellijn van Cooks distande -> geen invloedrijke personen
+5) VIF: alle waarden liggen rond 1  (hoogste is 1,44) -> er is geen multicollineariteit 
+
+
+**Interpretation:** GDF15 was higher in older than in young adults
+(+0.64 NPX, 95% CI 0.48–0.80, p < 0.001; about 1.5-fold). After adding
+creatinine as a measure of kidney function, the age effect remained almost
+unchanged (+0.63 NPX, 95% CI 0.47–0.79, p < 0.001). Creatinine itself was only
+weakly associated with GDF15 (+0.60 NPX per mg/dL, 95% CI −0.02 to 1.22,
+p = 0.057). Creatinine did not differ between age groups (0.85 vs 0.87 mg/dL),
+which explains why it could not account for the age effect in this cohort of
+healthy adults up to 65 years.
+
+**Conclusion:** the higher GDF15 level in older adults is independent of
+kidney function as measured by creatinine.
+
+**Limitations:** creatinine is an imperfect measure of kidney function (it also
+depends on muscle mass, which is why sex is included); eGFR was largely missing;
+the model residuals deviate slightly from normality.
+
+
+# Hypothesis 2: CGA, age and sex
+
+**Research question:** Does the age effect on CGA differ between men and women,
+after adjusting for CMV status and batch?
+
+CGA was excluded from the global analyses because it was not measured in batch
+Q-04064. At Flu Year 1 Day 0, however, it is complete and detected above the
+limit of detection in all samples, so we use it from the unfiltered data.
+
+## Data check
+
+```{r cga-check}
+sum(is.na(d0$CGA))                                       # verwacht: 0
+table(d0$subject.ageGroup, d0$subject.biologicalSex)     # groepsgroottes
+```
+CGA is measured for all 92 samples
+No skewed distribution, sex is evenly distributed across the age groups
+
+## Exploration
+
+```{r cga-describe}
+d0 %>%
+  group_by(subject.ageGroup, subject.biologicalSex) %>%
+  summarise(n        = n(),
+            mean_CGA = mean(CGA),
+            sd_CGA   = sd(CGA))
+```
+
+Age effect in woman: +2,37 NPX (3,02-0,65) -> log2-scale: 5x higher in older woman
+Age effect in men: +0,66 NPX (0,90-0,24) -> log2-scale: 1,6x higher
+=> this difference shows interaction between age and sex
+
+```{r cga-plot}
+ggplot(d0, aes(x = subject.ageGroup, y = CGA, fill = subject.biologicalSex)) +
+  geom_boxplot(outlier.shape = NA, alpha = 0.4,
+               position = position_dodge(width = 0.8)) +
+  geom_point(aes(colour = subject.biologicalSex),
+             position = position_jitterdodge(jitter.width = 0.15, dodge.width = 0.8),
+             size = 1.5) +
+  labs(x = "Age group", y = "CGA (NPX)", fill = "Sex", colour = "Sex",
+       title = "CGA by age group and sex (Flu Year 1 Day 0)") +
+  theme_classic()
+
+ggsave("figures/cga_age_sex.png", width = 15, height = 10, units = "cm")
+```
+Show interaction visually, difference between the two age groups is much larger with the women than the men
+
+## Model
+
+Linear regression with an age group × sex interaction (`*`), adjusted for CMV
+status and batch. The interaction tests whether the age effect differs between
+men and women. With women and young adults as reference groups:
+`ageGroupOlder Adult` = age effect in women; `biologicalSexMale` = sex
+difference in young adults; the interaction term = how much the age effect in
+men differs from that in women.
+
+```{r cga-model}
+m_int <- lm(CGA ~ subject.ageGroup * subject.biologicalSex + cmv_status +
+              olink_batch_id, data = d0)
+
+summary(m_int)
+confint(m_int)
+```
+
+- **Age effect in women:** +2.41 NPX (95% CI 1.97–2.84, p < 0.001), about 5.3-fold.
+- **Interaction:** the age effect was 1.83 NPX smaller in men (95% CI −2.45 to
+  −1.22, p < 0.001), so the age effect clearly differs between the sexes.
+- **Sex difference in young adults:** not significant (−0.41 NPX, p = 0.059).
+- **Covariates:** no effect of CMV (p = 0.93). Batch 20212223 was lower
+  (−1.43 NPX), but contained only 4 samples (see sensitivity analysis).
+- **Model fit:** R² = 0.74 (0.63 without the interaction).
+
+## Age effect in men
+
+To get the age effect in men with its p-value and confidence interval, we
+refit the same model with men as the reference group.
+
+```{r cga-men}
+d0_men_ref <- d0 %>%
+  mutate(subject.biologicalSex = relevel(subject.biologicalSex, ref = "Male"))
+
+m_int_men <- lm(CGA ~ subject.ageGroup * subject.biologicalSex + cmv_status +
+                  olink_batch_id, data = d0_men_ref)
+
+summary(m_int_men)$coefficients["subject.ageGroupOlder Adult", ]
+confint(m_int_men)["subject.ageGroupOlder Adult", ]
+```
+- **Age effect in men:** +0.57 NPX (95% CI 0.12–1.02, p = 0.013), about 1.5-fold.
+- CGA rises with age in both sexes, but much more in women (~5.3-fold) than in
+  men (~1.5-fold), consistent with the post-menopausal rise of LH and FSH,
+  which share the CGA subunit.
+  
+**Conclusion:** the age effect on CGA differs strongly between men and women.
+CGA increases with age in both sexes, but much more in women (~5-fold) than in
+men (~1.5-fold; interaction p < 0.001), consistent with the post-menopausal rise
+of LH and FSH.
+ANTWOORD OP ONDERZOEKSVRAAG
+
+
+## Assumptions
+
+```{r cga-assumptions, fig.height=7}
+par(mfrow = c(2, 2))
+plot(m_int)
+par(mfrow = c(1, 1))
+
+vif(m_int, type = "predictor")
+max(cooks.distance(m_int))
+
+# spreiding van de residuen per groep
+tapply(resid(m_int),
+       interaction(d0$subject.ageGroup, d0$subject.biologicalSex), sd)
+```
+
+1) residuals vs fitted: rode lijn ligt vrijwel rond 0,  -> geen patroon (lineariteit ok), maar ongelijke spreiding (meer spreiding bij jonge vrouwen)
+2) Q-Q residuals: midden ligt op de lijn, maar uiteinden wijken af -> residuen nt perfect normaal (agv extreme waarden jonge vrouwen)
+3) scale-location: rode lijn stijgt eerst en zakt dan weer -> bevestiging van de grotere spreiding bij jonge vrouwen
+4) residuals vs leverage: alle punten ruim binnen stippellijn van Cooks distande -> geen invloedrijke personen
+5) VIF: alle waarden liggen rond 1  (hoogste is 1,5) -> er is geen multicollineariteit
+
+=> 2 aannames zijn wel niet voldaan
+-gelijke spreiding: jonge vrouwen variëren meer, biologische verklaring = hormoonschommelingen tijdens menstruatiecyclus of eventuele hormonale anticonceptie
+-normaliteit: dikkere staarten door dezelfde extreme waarden
+
+## Sensitivity analyses
+
+Because the residual spread was larger in young women and one batch contained
+only 4 samples, we checked whether the conclusion is robust.
+
+```{r cga-sensitivity}
+# 1. het model zonder de 4 samples van batch 20212223
+d0_no_small_batch <- d0 %>%
+  filter(olink_batch_id != "20212223") %>%
+  droplevels()
+
+m_int_sens <- lm(CGA ~ subject.ageGroup * subject.biologicalSex + cmv_status +
+                   olink_batch_id, data = d0_no_small_batch)
+summary(m_int_sens)$coefficients[c("subject.ageGroupOlder Adult",
+                                   "subject.ageGroupOlder Adult:subject.biologicalSexMale"), ]
+
+# 2. een niet-parametrische test: het leeftijdseffect per geslacht (Wilcoxon)
+wilcox.test(CGA ~ subject.ageGroup,
+            data = filter(d0, subject.biologicalSex == "Female"), exact = FALSE)
+wilcox.test(CGA ~ subject.ageGroup,
+            data = filter(d0, subject.biologicalSex == "Male"), exact = FALSE)
+```
+
+Conclusie: resultaten zijn robuust -> de afwijkingen van de aannames en de kleine batch veranderen de conclusie niet.
+Wilcoxen-test kan geen interactie testen en niet corrigeren op batch of CMV. Hier enkel gebruikt ter controle dat de leeftijfseffecten per geslacht ook zonder normaliteitsaanname overeind blijven. Hoofdresultaat blijft het lineaire model
+
+
+*Results.* CGA increased with age in both sexes, but much more strongly in women. In older compared with young women, CGA was 2.41 NPX higher (95% CI 1.97–2.84, p < 0.001; about 5-fold), whereas in men the increase was 0.57 NPX (95% CI 0.12–1.02, p = 0.013; about 1.5-fold). The age × sex interaction was highly significant (−1.83 NPX, 95% CI −2.45 to −1.22, p < 0.001), and the model explained 74% of the variance in CGA. Residual spread was larger in young women, and residuals deviated from normality at the tails; however, results were unchanged after excluding a batch with only four samples, and non-parametric tests confirmed the age effects within each sex.
+
+*Interpretation.* The much larger age-related increase in women is consistent with the rise of the gonadotropins LH and FSH after menopause, which share the CGA subunit. The larger variability in young women may reflect menstrual cycle phase or hormonal contraception.
+
+*Limitations.* Menopausal status, hormonal contraception and menstrual cycle phase were not available, so age group is only a proxy for menopause; CGA could only be analysed at a timepoint where it was measured in all samples.
