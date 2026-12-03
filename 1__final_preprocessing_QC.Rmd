@@ -1,6 +1,8 @@
 ---
 title: "1_preprocessing_QC"
-output: html_document
+output:
+  pdf_document: default
+  html_document: default
 date: "2026-11-25"
 ---
 
@@ -136,7 +138,20 @@ meta_missing
 ```
 - Most metadata variables are (almost) complete. 12 variables have the most missing values: CMV serology, anti-CCP and rheumatoid factor (about 89%), eGFR (about 83%), total protein (29%) and BMI (21%).
 - Almost all of these are clinical lab values that are only measured in part of the samples (the reasons are investigated below).
+- after looking at the metadata we noticed that the metadata variable sample.visitDetails encoded missing values as "N/A - Flu-Series Timepoint Only", which isn't automatically included in is.na(), we add this separately to make sure these values also count as missing
 
+```{r}
+meta <- meta %>%
+  mutate(
+    sample.visitDetails = na_if(
+      sample.visitDetails,
+      "N/A - Flu-Series Timepoint Only"
+    )
+  )
+```
+
+
+We check whether the sample.visitDetails are included into the missing values now:
 
 ```{r q2-meta-plot, fig.height=7}
 ggplot(meta_missing, aes(x = reorder(variable, pct_missing), y = pct_missing)) +
@@ -146,6 +161,8 @@ ggplot(meta_missing, aes(x = reorder(variable, pct_missing), y = pct_missing)) +
        title = "Missing values per metadata variable") +
   theme_classic()
 ```
+
+
 
 ### Why are they missing
 
@@ -798,3 +815,4 @@ Yes, with the following points of attention:
 ```{r session-info}
 sessionInfo()
 ```
+
