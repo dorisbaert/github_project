@@ -799,6 +799,14 @@ write_csv(as_tibble(mat_cor, rownames = "sample_kit_id"), "results/olink_filtere
 dim(mat); dim(mat_cor)                               # expected: 867 x 1294 (both)
 ```
 
+We also save the cleaned metadata and the merged (unfiltered) protein data, because Part 2 needs proteins that were removed by the filters (e.g. CGA).
+
+```{r save-for-part2}
+write_csv(meta, "results/metadata_clean.csv")              # cleaned metadata (867 x 76)
+write_csv(npx,  "results/olink_merged_unfiltered.csv")     # 1,472 proteins after merging duplicates, NA kept
+dim(meta); dim(npx)                                        # expected: 867 x 76 and 867 x 1473
+```
+
 # Q6 : Is the preprocessed dataset suitable for the types of questions you want to answer in the next parts?
 
 Yes, with the following points of attention:
