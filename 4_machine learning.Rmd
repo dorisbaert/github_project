@@ -1,0 +1,862 @@
+---
+title: "Machine learning"
+output: html_document
+---
+
+# Machine learning 
+
+```{r}
+library(tidyverse)
+library(glmnet)
+library(ranger)
+library(tidymodels)
+library(ggplot2)
+```
+
+```{r}
+proteins <- read_csv("results/olink_filtered.csv")
+
+meta <- read_csv("data/sample_metadata.csv")
+```
+
+
+
+For the machine learning application of our dataset we chose to base our prediction model on the research question from part 3 (multiple testing study):
+
+Research question: can we distinguish young adults from older adults based on their plasma protein profiles, while accounting for differences in CMV status and sex?
+
+This is a binary classification task 
+
+
+## Step 1: Selecting the samples
+
+Our dataset contains repeated samples from the same donors (see part 1), and age group is a donor-level characteristic. So we will only use Flu Year 1 Day 0 samples in order to avoid repeated measurements. 
+
+| Role | Variable | Purpose |
+|---|---|---|
+| Target | subject.ageGroup | Young Adult vs Older Adult |
+| Predictors | 1,294 protein NPX values | Main biological features |
+| Additional predictors | subject.CMVStatus, subject.biologicalSex | Account for CMV differences and sex differences |
+| Technical predictor | olink_batch_id | Account for technical batch variation |
+| Identifier | 	subject.subjectGuid, sample_kit_id | 	Identify donors, Match the protein and metadata tables |
+
+```{r}
+metadata_day0 <- meta %>%
+  filter(sample.visitName == "Flu Year 1 Day 0")
+```
+
+Next we merge the protein data with the metadata: 
+
+```{r}
+protein_meta <- proteins %>%
+  inner_join(metadata_day0, by = "sample_kit_id")
+```
+
+Check the number of samples and donors:
+
+```{r}
+nrow(protein_meta)
+n_distinct(protein_meta$subject.subjectGuid)
+```
+This is correct, we want to work with 92 samples. However, we still need to confirm that these 92 samples are from independent donors to avoid repeated measurements:
+
+```{r}
+sum(duplicated(protein_meta$subject.subjectGuid))
+```
+There are no repeated measurements, confirming that we work with 92 independent samples.
+
+
+Next we will check the age group distribution to make sure they contain a similar amount of samples: 
+
+```{r}
+table(protein_meta$subject.ageGroup)
+```
+Both age groups contain a similar amount of samples per group.
+
+Conclusion:
+- We work with 92 independent samples 
+- There are 47 young adults and 45 older adults included into our target data 
+
+## Step 2: Defining target and feautures 
+
+First, we make sure the categorical variables are correctly represented as factors, which has been done in part 1:
+
+```{r}
+is.factor(protein_meta$subject.ageGroup)
+is.factor(protein_meta$subject.biologicalSex)
+is.factor(protein_meta$cmv_status)
+is.factor(protein_meta$olink_batch_id)
+```
+All categorical variables are represented as factor. Based on the code from part 1 we can determine the amount of levels per variable and their corresponding value: 
+
+Output part 1: 
+tibble [867 × 4] (S3: tbl_df/tbl/data.frame)
+ $ subject.ageGroup     : Factor w/ 2 levels "Young Adult",..: 1 1 1 1 1 1 1 1 1 1 ...
+ $ subject.biologicalSex: Factor w/ 2 levels "Female","Male": 1 2 1 2 1 1 1 2 2 2 ...
+ $ cmv_status           : Factor w/ 2 levels "Negative","Positive": 1 1 1 1 1 1 1 1 1 1 ...
+ $ olink_batch_id       : Factor w/ 6 levels "20201752","20211036",..: 1 1 1 1 1 1 1 1 1 1 ...
+ 
+
+ Now we will identify the protein columns: 
+```{r}
+protein_columns <- setdiff(
+  names(proteins),
+  "sample_kit_id"
+)
+```
+ 
+
+Defining the target and predictors: 
+
+```{r}
+X <- protein_meta %>%
+  select(
+    all_of(protein_columns),
+    cmv_status,
+    subject.biologicalSex,
+    olink_batch_id
+  )
+
+y <- protein_meta$subject.ageGroup
+```
+
+For a more efficient workflow we will keep the target and predictors together: 
+
+```{r}
+model_data <- bind_cols(
+  age_group = y,
+  X
+)
+```
+
+It is important that we do not include donor IDs, sample IDs, visit names or other variables that directly encode the study design as predictors to avoid data leakage. In particular, we do not include cohort as it is effectively another encoding of the target in this dataset.
+
+
+## Step 3: Split the data in test and training sets 
+
+We need to separate datasets for training and evaluating the model.
+
+We will use: 
+- 80% training data: used to train the model and perform cross-validation.
+- 20% test data: kept separate until the final evaluation.
+
+Because we have one sample per donor, a stratified random split is appropriate. Stratification preserves the approximate proportions of young and older adults in both sets.
+
+```{r}
+set.seed(42)
+
+data_split <- initial_split(
+  model_data,
+  prop = 0.80,
+  strata = age_group
+)
+
+train_data <- training(data_split)
+test_data <- testing(data_split)
+
+# Check the distributions
+table(train_data$age_group)
+table(test_data$age_group)
+```
+
+The age groups are equally distributed among the training and testing dataset 
+
+The test set must remain untouched while selecting models and tuning hyperparameters.
+
+
+## Step 4: Preprocess the data 
+
+For classification we have 3 important preprocess steps: 
+1. Imputing missing values.
+2. Scaling numerical features.
+3. Encoding categorical features.
+
+We need scaling because the protein measurements are already normalized and log₂-transformed (NPX), but that does not mean they all have the same mean and standard deviation.
+
+For logistic regression, we therefore standardize the protein measurements. This gives each protein a comparable scale and makes regularization more appropriate.
+
+We should not perform another NPX normalization or log transformation.
+
+We can use a recipe() from tidymodels to define these preprocessing steps. An important advantage is that the imputation values and scaling parameters are estimated using the training data only, including separately within each cross-validation fold.
+
+```{r}
+preprocessing_recipe <- recipe(
+  age_group ~ .,
+  data = train_data
+) %>%
+
+  # Impute missing numerical values
+  step_impute_median(all_numeric_predictors()) %>%
+
+  # Impute missing categorical values
+  step_impute_mode(all_nominal_predictors()) %>%
+
+  # Handle previously unseen categorical levels
+  step_novel(all_nominal_predictors()) %>%
+
+  # Convert categorical variables into dummy variables
+  step_dummy(all_nominal_predictors()) %>%
+
+  # Remove zero-variance predictors BEFORE normalization
+  step_zv(all_predictors()) %>%
+
+  # Standardize numerical predictors
+  step_normalize(all_numeric_predictors())
+
+```
+
+Notes: 
+- our preprocessing already removed proteins with substantial missingness and technical missingness. We should not reintroduce the removed proteins.
+- Median imputation is included as a safeguard for any remaining missing protein measurements. It is fitted on the training data, not the complete dataset.
+- Missing CMV status is also handled within the recipe.
+- Batch is treated as categorical, not numerical.
+
+
+## Step 5: Training a logistic regression model 
+
+first, we use a logistic regression and compare the different values of the regularization parameter C. We will start with elastic-net logistic regression instead of ordinary logistic regression.
+
+Because the dataset contains 1,294 protein predictors but only 92 independent donors, it is considered a high-dimensional dataset, meaning there are far more predictors than observations. Without regularization, logistic regression can easily overfit.
+
+Elastic-net regularization combines:
+- L1 regularization (LASSO): can shrink some coefficients to zero, effectively selecting features.
+- L2 regularization (Ridge): shrinks coefficients and helps deal with correlated predictors.
+
+This is particularly useful because many plasma proteins may be correlated.
+
+
+```{r}
+logistic_model <- logistic_reg(
+  penalty = tune(),
+  mixture = tune()
+) %>%
+  set_engine("glmnet") %>%
+  set_mode("classification")
+```
+
+The hyperparameters used: 
+- penalty: strenght of regularization
+- mixture: Balance between L1 and L2 regularization
+
+
+Next, we will create a workflow that combines preprocessing and model fitting to prevent data leakage:
+
+```{r}
+logistic_workflow <- workflow() %>%
+  add_recipe(preprocessing_recipe) %>%
+  add_model(logistic_model)
+```
+
+
+## Step 6: Cross-validation to find the best model settings
+
+5-fold cross-validation: 
+The training data are divided into five parts. The model is trained five times, each time using four parts for training and one part for validation.
+
+```{r}
+set.seed(42)
+
+folds <- vfold_cv(
+  train_data,
+  v = 5,
+  strata = age_group
+)
+```
+
+Next, we define the hyperparameter combinations to test:
+
+```{r}
+set.seed(42)
+
+logistic_grid <- grid_space_filling(
+  penalty(),
+  mixture(),
+  size = 20
+)
+```
+
+After that we perform a Grid search: 
+
+```{r}
+logistic_tuning <- tune_grid(
+  logistic_workflow,
+  resamples = folds,
+  grid = logistic_grid,
+  metrics = metric_set(roc_auc, accuracy, sens, spec),
+  control = control_grid(save_pred = TRUE)
+)
+```
+
+Here, we evaluate the models using:
+- ROC-AUC: measures how well the model distinguishes between the two age groups across classification thresholds.
+- Accuracy: proportion of correctly classified samples.
+- Sensitivity: proportion of young adults correctly classified as young adults.
+- Specificity: proportion of older adults correctly classified as older adults.
+
+With Young Adult as the first factor level, sensitivity refers to correctly identifying young adults.
+
+Next, we inspect the best hyperparameter combinations:
+
+```{r}
+show_best(
+  logistic_tuning,
+  metric = "roc_auc",
+  n = 10
+)
+```
+
+Visualization: 
+
+```{r}
+autoplot(logistic_tuning)
+```
+
+We choose the best model based on ROC-AUC:
+
+```{r}
+best_parameters <- select_best(
+  logistic_tuning,
+  metric = "roc_auc"
+)
+
+best_parameters
+```
+
+## Step 7: Fit the final logistic regression model 
+
+
+```{r}
+final_logistic_workflow <- finalize_workflow(
+  logistic_workflow,
+  best_parameters
+)
+```
+
+Fit the model on the training data and evaluate it on the previously untouched test set:
+
+```{r}
+final_logistic_fit <- last_fit(
+  final_logistic_workflow,
+  split = data_split,
+  metrics = metric_set(roc_auc, accuracy, sens, spec)
+)
+```
+
+The last_fit() function automatically:
+- Fits the final model on the training data.
+- Predicts the age group of the test samples.
+- Calculates the evaluation metrics.
+
+Test-set results:
+
+```{r}
+collect_metrics(final_logistic_fit)
+```
+
+Conclusion:
+- Accuracy: 94,7% correctly classified samples.
+- Sensitivity: 100% of young adults are correctly classified as young adults.
+- Specificity: 88% of older adults are correctly classified as older adults.
+- Area Under the Receiver Operating Characteristic Curve (ROC_AUC) = 1: the model perfectly separates young adults from older adults based on their predicted probabilities.
+
+
+## Step 8: Visualization of the prediction performance
+
+We use a a confusion matrix to visualize which classes the model predicts correctly and which it confuses.
+
+```{r}
+test_predictions <- collect_predictions(final_logistic_fit)
+```
+
+
+Confusion matrix: 
+
+```{r}
+conf_mat(
+  test_predictions,
+  truth = age_group,
+  estimate = .pred_class
+)
+```
+
+```{r}
+autoplot(
+  conf_mat(
+    test_predictions,
+    truth = age_group,
+    estimate = .pred_class
+  ),
+  type = "heatmap"
+) +
+  scale_fill_gradient(
+    low = "white",
+    high = "steelblue"
+  ) +
+  labs(
+    title = "Confusion Matrix – Logistic Regression",
+    fill = "Number of samples"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(
+      hjust = 0.5,
+      face = "bold"
+    )
+  )
+```
+
+
+Next, we will also plot a ROC curve to show the trade-off between sensitivity and the false-positive rate at different classification thresholds.
+
+```{r}
+roc_data <- roc_curve(
+  test_predictions,
+  truth = age_group,
+  `.pred_Older Adult`
+)
+
+autoplot(roc_data)
+```
+
+However, with only 19 test samples, the estimated ROC-AUC may be quite unstable.
+
+## Step 9: Investigation of which proteins contribute to the predictors
+
+We will inspect the fitted model parameters and extract (useful) biological insights. We will do this by examining the coefficients of logistic regression and calculating feature importance.
+
+Extracting logistic regression coefficients: 
+
+```{r}
+library(broom)
+
+coefficients <- tidy(
+  extract_fit_parsnip(final_logistic_fit$.workflow[[1]])
+)
+```
+
+However, because the final fitted workflow is returned inside the last_fit object, an alternative is to fit the finalized workflow directly:
+
+```{r}
+final_model <- fit(
+  final_logistic_workflow,
+  data = train_data
+)
+```
+
+Then extract the coefficients:
+
+```{r}
+coefficients <- tidy(
+  extract_fit_parsnip(final_model)
+)
+```
+
+Select protein coefficients: 
+
+```{r}
+protein_importance <- coefficients %>%
+  filter(term %in% protein_columns) %>%
+  mutate(
+    absolute_coefficient = abs(estimate)
+  ) %>%
+  arrange(desc(absolute_coefficient))
+
+head(protein_importance, 20)
+```
+
+Because the protein features were standardized, the coefficients are on a comparable scale.
+
+Interpretation: 
+- Positive coefficient: higher protein abundance contributes to predicting the positive class, Young Adult.
+- Negative coefficient: higher protein abundance contributes to predicting Older Adult.
+- Coefficient equal to zero: the elastic-net model has excluded that feature.
+
+
+We will visualize the 15 proteins with the largest absolute coefficients:
+
+```{r}
+top_proteins <- protein_importance %>%
+  slice_max(
+    order_by = absolute_coefficient,
+    n = 15
+  )
+
+ggplot(
+  top_proteins,
+  aes(
+    x = reorder(term, estimate),
+    y = estimate
+  )
+) +
+  geom_col() +
+  coord_flip() +
+  labs(
+    title = "Most predictive proteins",
+    x = "Protein",
+    y = "Log-odds coefficient"
+  ) +
+  theme_minimal()
+```
+Findings:
+- CXCL17, LTBP2 and NEFL are the most predictive proteins for Young Adults 
+- RET, PODXL2 and CTSV are the most predictive proteins for Older Adults 
+
+Note: 
+- These coefficients indicate predictive contributions, not statistical significance or causality. In addition, correlated proteins can share or redistribute predictive information, so a protein with a small coefficient is not necessarily biologically unimportant.
+
+
+## Step 10: Comparison with random forest model 
+
+We will also compare logistic regression with a random forest.Unlike logistic regression, a random forest model can identify non-linear relationships and interactions between predictors.
+However, because the dataset that we work with only has 92 donors and 1,294 proteins, a random forest may overfit. We will treat it as a comparison rather than automatically assuming it will perform better.
+
+```{r}
+rf_model <- rand_forest(
+  trees = 500,
+  mtry = tune(),
+  min_n = tune()
+) %>%
+  set_engine(
+    "ranger",
+    importance = "permutation"
+  ) %>%
+  set_mode("classification")
+```
+
+Create a separate workflow:
+
+```{r}
+rf_workflow <- workflow() %>%
+  add_recipe(preprocessing_recipe) %>%
+  add_model(rf_model)
+```
+
+
+Define a small grid of hyperparameter combinations:
+
+```{r}
+rf_grid <- expand_grid(
+  mtry = c(5, 15, 30),
+  min_n = c(2, 5, 10)
+)
+```
+
+Tune the random forest using the same cross-validation folds:
+
+```{r}
+set.seed(42)
+
+rf_tuning <- tune_grid(
+  rf_workflow,
+  resamples = folds,
+  grid = rf_grid,
+  metrics = metric_set(roc_auc, accuracy, sens, spec),
+  control = control_grid(save_pred = TRUE)
+)
+```
+
+Inspect the results:
+
+```{r}
+show_best(
+  rf_tuning,
+  metric = "roc_auc"
+)
+```
+
+Select the best parameters and fit the final random forest:
+
+```{r}
+best_rf_parameters <- select_best(
+  rf_tuning,
+  metric = "roc_auc"
+)
+
+final_rf_workflow <- finalize_workflow(
+  rf_workflow,
+  best_rf_parameters
+)
+
+final_rf_fit <- last_fit(
+  final_rf_workflow,
+  split = data_split,
+  metrics = metric_set(roc_auc, accuracy, sens, spec)
+)
+
+collect_metrics(final_rf_fit)
+```
+
+Conclusion:
+- Accuracy: 94,7% correctly classified samples.
+- Sensitivity: 90% of young adults are correctly classified as young adults.
+- Specificity: 100% of older adults are correctly classified as older adults.
+- Area Under the Receiver Operating Characteristic Curve (ROC_AUC) = 1: the model perfectly separates young adults from older adults based on their predicted probabilities.
+
+
+**Comparison random forest and logistic regression:**
+- The random forest model and logistic regression model have an equal accuracy, this means that they're both able to make a correct prediction for 94.7% of samples. 
+- The logistic regression model has a higher sensitivity (100%) than the random forest model (90%), this means that the logistic regression model is better ar correctly classifying young adults. 
+- The random forest model has a higher specificity (100%), than the logistic regression model (88%), this means that the random forest model is better at correctly classifying older adults. 
+- both models perfectly separate young adults from older adults based on their predicted probabilities.
+
+
+Based on these results we can conclude that both models are equally accurate and have the same ROC-AUC score. The main difference between these models is the type of classification error: the random forest correctly identifies all older adults, but misclassifies some young adults, the logistic regression model correctly identifies all young adults, but misclassifies some older adults.
+
+Neither model is objectively better based on these metrics alone, as they have similar values. The choice depends partly on which type of classification error we consider more important.
+
+We will choose to continue with the logistic regression model because it has the same overall accuracy and is generally easier to interpret, particularly when using its coefficients to identify proteins contributing to predictions.
+
+
+## Step 11: Check the covariate-only model
+
+A model that predicts age group accurately might do so partly because of differences in CMV status, sex or technical batch. We therefore want to know whether adding the proteins actually improves prediction.
+
+We can build a second logistic regression model using only the covariates: 
+
+```{r}
+covariate_recipe <- recipe(
+  age_group ~ cmv_status +
+    subject.biologicalSex +
+    olink_batch_id,
+  data = train_data
+) %>%
+  step_impute_mode(all_nominal_predictors()) %>%
+  step_novel(all_nominal_predictors()) %>%
+  step_dummy(all_nominal_predictors()) %>%
+  step_zv(all_predictors())
+```
+
+
+Use the same logistic regression model:
+
+```{r}
+covariate_workflow <- workflow() %>%
+  add_recipe(covariate_recipe) %>%
+  add_model(logistic_model)
+```
+
+Tune it using the same cross-validation folds:
+
+```{r}
+covariate_tuning <- tune_grid(
+  covariate_workflow,
+  resamples = folds,
+  grid = logistic_grid,
+  metrics = metric_set(roc_auc, accuracy, sens, spec)
+)
+```
+
+Select the best settings and evaluate the model:
+
+```{r}
+best_covariate_parameters <- select_best(
+  covariate_tuning,
+  metric = "roc_auc"
+)
+
+final_covariate_workflow <- finalize_workflow(
+  covariate_workflow,
+  best_covariate_parameters
+)
+
+final_covariate_fit <- last_fit(
+  final_covariate_workflow,
+  split = data_split,
+  metrics = metric_set(roc_auc, accuracy, sens, spec)
+)
+
+collect_metrics(final_covariate_fit)
+```
+
+Conclusion:
+- These results suggest that the covariate-only model (CMV status + sex + batch) has relatively poor predictive performance.
+- the covariate-only model performs only slightly better than random classification (ROC-AUC = 0,5).
+
+
+**Comparison covariate-only model with full model**
+- The covariate-only model performs poorly, suggesting that CMV status, sex and batch alone are insufficient to distinguish Young Adults from Older Adults accurately.
+
+
+## Step 12: Check the protein-only model 
+
+In this protein-only model we will exclude CMV status, biological sex and Olink batch, leaving only the 1,294 protein measurements as predictors.
+
+We'll keep the same 80/20 train-test approach and the same random seed so that the results are comparable with our full model.
+
+Create a protein-only dataset:
+
+```{r}
+model_data_protein <- model_data %>%
+  select(
+    age_group,
+    all_of(protein_columns)
+  )
+```
+
+Split into training and test dataset: 
+
+```{r}
+set.seed(42)
+
+protein_split <- initial_split(
+  model_data_protein,
+  prop = 0.80,
+  strata = age_group
+)
+
+protein_train <- training(protein_split)
+protein_test <- testing(protein_split)
+```
+
+Distribution: 
+
+```{r}
+table(protein_train$age_group)
+table(protein_test$age_group)
+```
+The distribution between age groups is similar. 
+
+Recipe: 
+
+```{r}
+protein_recipe <- recipe(
+  age_group ~ .,
+  data = protein_train
+) %>%
+  step_impute_median(all_numeric_predictors()) %>%
+  step_zv(all_predictors()) %>%
+  step_normalize(all_numeric_predictors())
+```
+
+Logistic regression model: 
+
+```{r}
+protein_logistic_model <- logistic_reg(
+  penalty = tune(),
+  mixture = tune()
+) %>%
+  set_engine("glmnet") %>%
+  set_mode("classification")
+```
+
+Create the workflow: 
+
+```{r}
+protein_workflow <- workflow() %>%
+  add_recipe(protein_recipe) %>%
+  add_model(protein_logistic_model)
+```
+
+Five-fold cross-validation: 
+
+```{r}
+set.seed(42)
+
+protein_folds <- vfold_cv(
+  protein_train,
+  v = 5,
+  strata = age_group
+)
+```
+
+Tuning grid: 
+
+```{r}
+protein_grid <- grid_space_filling(
+  penalty(),
+  mixture(),
+  size = 20
+)
+```
+
+Run the tuning: 
+
+```{r}
+set.seed(42)
+
+protein_tuning <- tune_grid(
+  protein_workflow,
+  resamples = protein_folds,
+  grid = protein_grid,
+  metrics = metric_set(roc_auc, accuracy, sens, spec),
+  control = control_grid(save_pred = TRUE)
+)
+```
+
+Select the best parameters: 
+
+```{r}
+best_protein_parameters <- select_best(
+  protein_tuning,
+  metric = "roc_auc"
+)
+
+best_protein_parameters
+```
+
+```{r}
+final_protein_workflow <- finalize_workflow(
+  protein_workflow,
+  best_protein_parameters
+)
+```
+
+Evaulation of the model on the test set: 
+
+```{r}
+final_protein_fit <- last_fit(
+  final_protein_workflow,
+  split = protein_split,
+  metrics = metric_set(roc_auc, accuracy, sens, spec)
+)
+```
+
+```{r}
+collect_metrics(final_protein_fit)
+```
+
+Confusion matrix: 
+
+```{r}
+protein_predictions <- collect_predictions(final_protein_fit)
+
+library(ggplot2)
+
+protein_cm <- conf_mat(
+  protein_predictions,
+  truth = age_group,
+  estimate = .pred_class
+)
+cm_data <- as.data.frame(protein_cm$table)
+
+ggplot(cm_data, aes(x = Prediction, y = Truth, fill = Freq)) +
+  geom_tile(color = "white", linewidth = 1) +
+  geom_text(aes(label = Freq), size = 6, fontface = "bold") +
+  scale_fill_gradient(
+    low = "white",
+    high = "steelblue"
+  ) +
+  labs(
+    title = "Confusion Matrix – Protein-only Logistic Regression",
+    x = "Predicted age group",
+    y = "Actual age group",
+    fill = "Number of samples"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(
+      hjust = 0.5,
+      face = "bold"
+    ),
+    axis.text = element_text(size = 11)
+  )
+```
+
+
+## Conclusion and Limitations
+
+Conclusions: 
+- the full model performs best, suggesting that protein abundance, CMV status, sex and batch provide additional predictive information.
+
+Limitations: 
+- Because we only have 92 donors and 1,294 protein predictors, even with cross-validation and regularization, perfect classification performance should be interpreted cautiously. Also, because age group and cohort are completely confounded in our dataset, we cannot conclude that the model is identifying biological ageing specifically.
