@@ -1,0 +1,128 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+
+```{r}
+install.packages("lme4")
+install.packages("lmerTest")
+install.packages("BiocManager")
+
+```
+
+
+```{r}
+library(tidyverse)
+library(lme4)
+library(lmerTest)
+library(limma)
+```
+
+```{r}
+save(mat, meta_s, annot, file = "preprocessing_results.RData")
+  #
+```
+
+```{r}
+# Load preprocessing results
+load("preprocessing_results.RData")
+```
+
+
+
+```{r}
+dim(mat)
+dim(meta_s)
+length(colnames(mat))
+```
+Looking for possible proteins to do the multiple testing analyses with
+```{r}
+available_proteins <- annot %>%
+  filter(protein %in% colnames(mat)) %>%
+  select(protein, assay, panel, pct_below_lod) %>%
+  arrange(panel, pct_below_lod)
+
+View(available_proteins)
+```
+
+
+```{r}
+available_proteins %>%
+  count(panel, sort = TRUE)
+```
+
+```{r}
+available_proteins %>%
+  filter(panel == "Inflammation") %>%
+  select(protein, assay, pct_below_lod)
+```
+
+```{r}
+set.seed(123)
+
+kandidaten <- available_proteins %>%
+  filter(panel == "Inflammation", pct_below_lod < 10)
+
+nrow(kandidaten)    # hoeveel eiwitten kunnen kiezen? (moet minstens 25 zijn)
+
+gekozen <- sample(kandidaten$protein, 25)
+
+length(gekozen)     # moet 25 zijn
+gekozen  
+```
+1 meting per persoon
+```{r}
+meta_p <- meta_s %>%
+  group_by(subject.subjectGuid) %>%
+  slice_min(sample.daysSinceFirstVisit, n = 1, with_ties = FALSE) %>%
+  ungroup()
+
+nrow(meta_p)                                              # moet 96 zijn
+table(meta_p$subject.ageGroup)                            # groepsgroottes, noteer ze
+table(meta_p$olink_batch_id, meta_p$subject.ageGroup)     # beide groepen in elke batch?
+
+mat_p <- mat[meta_p$sample_kit_id, ]
+dim(mat_p)
+```
+```{r}
+expr_g <- t(mat_p[, gekozen])      # limma wil eiwitten als rijen
+
+design <- model.matrix(~ subject.ageGroup + subject.biologicalSex +
+                         cmv_status + olink_batch_id, data = meta_p)
+colnames(design)                   # check de naam van de leeftijdscoëfficiënt
+
+fit <- eBayes(lmFit(expr_g, design))
+
+res <- topTable(fit, coef = "subject.ageGroupOlder Adult",
+                number = Inf, adjust.method = "BH", sort.by = "P")
+res$protein <- rownames(res)
+res$significant <- res$adj.P.Val < 0.05
+
+sum(res$P.Value < 0.05)            # significant zonder correctie
+sum(res$significant)               # significant na correctie
+res
+```
+```{r}
+dir.create("figures", showWarnings = FALSE)
+dir.create("results", showWarnings = FALSE)
+p_volcano <- ggplot(res, aes(x = logFC, y = -log10(adj.P.Val), color = significant)) +
+  geom_point(size = 2) +
+  geom_hline(yintercept = -log10(0.05), linetype = "dashed") +
+  geom_text(aes(label = protein), size = 3, vjust = -0.7,
+            check_overlap = TRUE, show.legend = FALSE) +
+  scale_color_manual(values = c("FALSE" = "grey60", "TRUE" = "firebrick"),
+                     labels = c("FALSE" = "Not significant", "TRUE" = "FDR < 0.05")) +
+  labs(x = "log2 fold change (Older vs Young adults)",
+       y = "-log10(adjusted p-value)", color = NULL) +
+  theme_classic()
+p_volcano
+ggsave("figures/volcano_part3.png", p_volcano, width = 16, height = 11, units = "cm")
+
+write_csv(res %>% select(protein, logFC, P.Value, adj.P.Val) %>%
+            mutate(across(-protein, ~ signif(.x, 3))),
+          "results/part3_results.csv")
+```
+
+
+
