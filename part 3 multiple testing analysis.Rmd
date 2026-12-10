@@ -2,110 +2,153 @@
 title: "R Notebook"
 output: html_notebook
 ---
+**PART 3: Multiple Testing Analysis**
 
-
+#Loading required packages
 ```{r}
-install.packages("lme4")
-install.packages("lmerTest")
-install.packages("BiocManager")
+# Install once in the console (not in this notebook):
+# install.packages("tidyverse")
+# install.packages("BiocManager")
+# BiocManager::install("limma")
 
-```
-
-
-```{r}
 library(tidyverse)
-library(lme4)
-library(lmerTest)
 library(limma)
 ```
 
+
+#Loading preprocessed data
 ```{r}
+## Save preprocessing results (needs to be at the end of part 1)
 save(mat, meta_s, annot, file = "preprocessing_results.RData")
-  #
-```
 
-```{r}
-# Load preprocessing results
-load("preprocessing_results.RData")
+## Load preprocessing results
+load("preprocessing_results.RData") 
 ```
 
 
-
+#Selecting eligible proteins
 ```{r}
-dim(mat)
-dim(meta_s)
-length(colnames(mat))
-```
-Looking for possible proteins to do the multiple testing analyses with
-```{r}
+## Identify available proteins
 available_proteins <- annot %>%
   filter(protein %in% colnames(mat)) %>%
   select(protein, assay, panel, pct_below_lod) %>%
   arrange(panel, pct_below_lod)
 
-View(available_proteins)
+head(available_proteins)
 ```
 
-
 ```{r}
+## Count proteins per panel
 available_proteins %>%
   count(panel, sort = TRUE)
 ```
 
 ```{r}
+## Examine proteins in the Inflammation panel
 available_proteins %>%
   filter(panel == "Inflammation") %>%
   select(protein, assay, pct_below_lod)
 ```
 
+
+# Random selection of 25 proteins
 ```{r}
+## Select eligible proteins with less than 10% below LOD
 set.seed(123)
 
-kandidaten <- available_proteins %>%
+candidates <- available_proteins %>%
   filter(panel == "Inflammation", pct_below_lod < 10)
 
-nrow(kandidaten)    # hoeveel eiwitten kunnen kiezen? (moet minstens 25 zijn)
-
-gekozen <- sample(kandidaten$protein, 25)
-
-length(gekozen)     # moet 25 zijn
-gekozen  
+nrow(candidates)    
 ```
-1 meting per persoon
+
 ```{r}
+#Randomly select 25 proteins
+selected_proteins <- sample(candidates$protein, 25)
+
+length(selected_proteins)     
+selected_proteins  
+```
+
+
+# Selecting one measurement per participant
+```{r}
+## select the earliest measurement for each participant
 meta_p <- meta_s %>%
   group_by(subject.subjectGuid) %>%
   slice_min(sample.daysSinceFirstVisit, n = 1, with_ties = FALSE) %>%
   ungroup()
+```
 
-nrow(meta_p)                                              # moet 96 zijn
-table(meta_p$subject.ageGroup)                            # groepsgroottes, noteer ze
-table(meta_p$olink_batch_id, meta_p$subject.ageGroup)     # beide groepen in elke batch?
+```{r}
+## Check number of participants
+nrow(meta_p)                                              # needs to be 96
 
+## Check age group distribution
+table(meta_p$subject.ageGroup)                            # group size 
+
+## Check distribution of age groups across Olink batches
+table(meta_p$olink_batch_id, meta_p$subject.ageGroup)     # both groups in every batch?
+```
+
+```{r}
+## Match protein data to selected participants
 mat_p <- mat[meta_p$sample_kit_id, ]
+
+## Check dimensions
 dim(mat_p)
 ```
-```{r}
-expr_g <- t(mat_p[, gekozen])      # limma wil eiwitten als rijen
 
+
+# Linear model and multiple testing correction
+```{r}
+## Prepare protein expression matrix
+expr_g <- t(mat_p[, selected_proteins])      # limma wants proteins as rows
+```
+
+```{r}
+## Create design matrix including covariates
 design <- model.matrix(~ subject.ageGroup + subject.biologicalSex +
                          cmv_status + olink_batch_id, data = meta_p)
-colnames(design)                   # check de naam van de leeftijdscoëfficiënt
+```
 
+```{r}
+##Check model coefficients
+colnames(design)
+```
+
+```{r}
+## Fit linear model and apply empirical Bayes moderation
 fit <- eBayes(lmFit(expr_g, design))
+```
 
+```{r}
+## Extract results for age group comparison
 res <- topTable(fit, coef = "subject.ageGroupOlder Adult",
                 number = Inf, adjust.method = "BH", sort.by = "P")
+
+## Add protein names and identify significant proteins
 res$protein <- rownames(res)
 res$significant <- res$adj.P.Val < 0.05
 
-sum(res$P.Value < 0.05)            # significant zonder correctie
-sum(res$significant)               # significant na correctie
+## Count significant proteins before and after correction
+sum(res$P.Value < 0.05)            # significant without correction
+sum(res$significant)               # significant after correction
+
+##View results
 res
 ```
+
+
+# Visualisation of results: Volcano plot
 ```{r}
+## Create output directories
 dir.create("figures", showWarnings = FALSE)
 dir.create("results", showWarnings = FALSE)
+```
+
+```{r}
+## Create volcano plot
 p_volcano <- ggplot(res, aes(x = logFC, y = -log10(adj.P.Val), color = significant)) +
   geom_point(size = 2) +
   geom_hline(yintercept = -log10(0.05), linetype = "dashed") +
@@ -116,13 +159,23 @@ p_volcano <- ggplot(res, aes(x = logFC, y = -log10(adj.P.Val), color = significa
   labs(x = "log2 fold change (Older vs Young adults)",
        y = "-log10(adjusted p-value)", color = NULL) +
   theme_classic()
-p_volcano
-ggsave("figures/volcano_part3.png", p_volcano, width = 16, height = 11, units = "cm")
+```
 
+```{r}
+# Display volcano plot
+p_volcano
+```
+
+```{r}
+#Save volcano plot
+ggsave("figures/volcano_part3.png", p_volcano, width = 16, height = 11, units = "cm")
+```
+
+
+# Exporting the results
+```{r}
+## Export results to CSV
 write_csv(res %>% select(protein, logFC, P.Value, adj.P.Val) %>%
             mutate(across(-protein, ~ signif(.x, 3))),
           "results/part3_results.csv")
 ```
-
-
-
