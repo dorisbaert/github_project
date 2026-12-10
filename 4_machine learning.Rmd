@@ -17,8 +17,8 @@ library(ggplot2)
 proteins <- read_csv("results/olink_filtered.csv")
 
 meta <- read_csv("data/sample_metadata.csv")
-```
 
+```
 
 
 For the machine learning application of our dataset we chose to base our prediction model on the research question from part 3 (multiple testing study):
@@ -50,6 +50,20 @@ Next we merge the protein data with the metadata:
 ```{r}
 protein_meta <- proteins %>%
   inner_join(metadata_day0, by = "sample_kit_id")
+```
+
+```{r}
+# Convert categorical variables to factors
+protein_meta <- protein_meta %>%
+  mutate(
+    subject.ageGroup = factor(
+      subject.ageGroup,
+      levels = c("Young Adult", "Older Adult")
+    ),
+    subject.biologicalSex = factor(subject.biologicalSex),
+    cmv_status = factor(cmv_status),
+    olink_batch_id = factor(olink_batch_id)
+  )
 ```
 
 Check the number of samples and donors:
@@ -353,6 +367,86 @@ Test-set results:
 collect_metrics(final_logistic_fit)
 ```
 
+Create a plot to visualize: 
+
+```{r}
+best_ridge_score <- show_best(
+  ridge_tuning,
+  metric = "roc_auc",
+  n = 1
+) %>%
+  pull(mean)
+```
+
+```{r}
+library(ggplot2)
+library(dplyr)
+
+# Select random forest results
+forest_results <- rf_depth_results
+
+# Convert maximum tree depth to text
+# so that unlimited depth can be displayed
+forest_results <- forest_results %>%
+  mutate(
+    depth_labels = ifelse(
+      max_depth == 0,
+      "None",
+      as.character(max_depth)
+    )
+  )
+
+# Generate plot
+ggplot(forest_results, aes(x = depth_labels, group = 1)) +
+
+  # Random forest training scores
+  geom_line(
+    aes(y = training_auc, color = "Random forest: training ROC-AUC")
+  ) +
+  geom_point(
+    aes(y = training_auc, color = "Random forest: training ROC-AUC"),
+    size = 2
+  ) +
+
+  # Random forest cross-validation scores
+  geom_line(
+    aes(y = cv_auc, color = "Random forest: cross-validated ROC-AUC")
+  ) +
+  geom_point(
+    aes(y = cv_auc, color = "Random forest: cross-validated ROC-AUC"),
+    size = 2
+  ) +
+
+  # Best Ridge cross-validation score
+  geom_hline(
+    yintercept = best_ridge_score,
+    color = "grey40",
+    linetype = "dashed"
+  ) +
+
+  labs(
+    x = "Maximum tree depth",
+    y = "ROC-AUC",
+    color = "",
+    title = "Random Forest vs Ridge Performance"
+  ) +
+
+  scale_color_manual(
+    values = c(
+      "Random forest: training ROC-AUC" = "steelblue",
+      "Random forest: cross-validated ROC-AUC" = "coral"
+    )
+  ) +
+
+  theme_minimal() +
+
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold"),
+    legend.position = "top"
+  )
+```
+
+
 Conclusion:
 - Accuracy: 94,7% correctly classified samples.
 - Sensitivity: 100% of young adults are correctly classified as young adults.
@@ -412,13 +506,26 @@ Next, we will also plot a ROC curve to show the trade-off between sensitivity an
 roc_data <- roc_curve(
   test_predictions,
   truth = age_group,
-  `.pred_Older Adult`
+  `.pred_Young Adult`,
+  event_level = "first"
 )
 
-autoplot(roc_data)
+autoplot(roc_data) +
+  labs(
+    title = "ROC Curve – Logistic Regression",
+    x = "False Positive Rate (1 - Specificity)",
+    y = "Sensitivity"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(
+      hjust = 0.5,
+      face = "bold"
+    )
+  )
 ```
 
-However, with only 19 test samples, the estimated ROC-AUC may be quite unstable.
+However, with only 19 test samples, the estimated ROC-AUC is quite unstable.
 
 ## Step 9: Investigation of which proteins contribute to the predictors
 
@@ -586,6 +693,85 @@ final_rf_fit <- last_fit(
 collect_metrics(final_rf_fit)
 ```
 
+Confusion matrix random forest model:
+
+```{r}
+# Collect random forest predictions
+rf_predictions <- collect_predictions(final_rf_fit)
+
+# Generate confusion matrix
+rf_cm <- conf_mat(
+  rf_predictions,
+  truth = age_group,
+  estimate = .pred_class
+)
+
+# Display confusion matrix
+rf_cm
+```
+
+Visualization: 
+
+```{r}
+autoplot(
+  rf_cm,
+  type = "heatmap"
+) +
+  scale_fill_gradient(
+    low = "white",
+    high = "forestgreen"
+  ) +
+  labs(
+    title = "Confusion Matrix – Random Forest",
+    x = "Prediction",
+    y = "Truth",
+    fill = "Number of samples"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(
+      hjust = 0.5,
+      face = "bold"
+    )
+  )
+```
+
+Create a ROC curve for the random forest model: 
+
+```{r}
+# Generate ROC curve for random forest
+rf_roc <- roc_curve(
+  rf_predictions,
+  truth = age_group,
+  `.pred_Young Adult`,
+  event_level = "first"
+)
+
+# Calculate ROC-AUC
+rf_auc <- roc_auc(
+  rf_predictions,
+  truth = age_group,
+  `.pred_Young Adult`,
+  event_level = "first"
+)
+
+# Plot ROC curve
+autoplot(rf_roc) +
+  labs(
+    title = "ROC Curve – Random Forest",
+    x = "False Positive Rate (1 - Specificity)",
+    y = "Sensitivity"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(
+      hjust = 0.5,
+      face = "bold"
+    )
+  )
+```
+
+
 Conclusion:
 - Accuracy: 94,7% correctly classified samples.
 - Sensitivity: 90% of young adults are correctly classified as young adults.
@@ -594,8 +780,84 @@ Conclusion:
 
 
 **Comparison random forest and logistic regression:**
+
+```{r}
+# ROC curve for logistic regression
+logistic_roc <- roc_curve(
+  test_predictions,
+  truth = age_group,
+  `.pred_Young Adult`,
+  event_level = "first"
+) %>%
+  mutate(Model = "Logistic regression")
+
+
+# ROC curve for random forest
+rf_roc <- roc_curve(
+  rf_predictions,
+  truth = age_group,
+  `.pred_Young Adult`,
+  event_level = "first"
+) %>%
+  mutate(Model = "Random forest")
+
+
+# Combine ROC curve data
+combined_roc <- bind_rows(
+  logistic_roc,
+  rf_roc
+)
+
+
+# Plot both ROC curves
+ggplot(
+  combined_roc,
+  aes(
+    x = 1 - specificity,
+    y = sensitivity,
+    color = Model
+  )
+) +
+  geom_line(linewidth = 1.2) +
+
+  # Reference line representing random classification
+  geom_abline(
+    intercept = 0,
+    slope = 1,
+    linetype = "dashed",
+    color = "grey50"
+  ) +
+
+  coord_equal() +
+
+  scale_color_manual(
+    values = c(
+      "Logistic regression" = "steelblue",
+      "Random forest" = "coral"
+    )
+  ) +
+
+  labs(
+    title = "ROC Curve – Model Comparison",
+    x = "False Positive Rate (1 - Specificity)",
+    y = "Sensitivity",
+    color = "Model"
+  ) +
+
+  theme_minimal() +
+  theme(
+    plot.title = element_text(
+      hjust = 0.5,
+      face = "bold"
+    ),
+    legend.position = "bottom"
+  )
+```
+
+
+
 - The random forest model and logistic regression model have an equal accuracy, this means that they're both able to make a correct prediction for 94.7% of samples. 
-- The logistic regression model has a higher sensitivity (100%) than the random forest model (90%), this means that the logistic regression model is better ar correctly classifying young adults. 
+- The logistic regression model has a higher sensitivity (100%) than the random forest model (90%), this means that the logistic regression model is better at correctly classifying young adults. 
 - The random forest model has a higher specificity (100%), than the logistic regression model (88%), this means that the random forest model is better at correctly classifying older adults. 
 - both models perfectly separate young adults from older adults based on their predicted probabilities.
 
@@ -677,183 +939,7 @@ Conclusion:
 - The covariate-only model performs poorly, suggesting that CMV status, sex and batch alone are insufficient to distinguish Young Adults from Older Adults accurately.
 
 
-## Step 12: Check the protein-only model 
-
-In this protein-only model we will exclude CMV status, biological sex and Olink batch, leaving only the 1,294 protein measurements as predictors.
-
-We'll keep the same 80/20 train-test approach and the same random seed so that the results are comparable with our full model.
-
-Create a protein-only dataset:
-
-```{r}
-model_data_protein <- model_data %>%
-  select(
-    age_group,
-    all_of(protein_columns)
-  )
-```
-
-Split into training and test dataset: 
-
-```{r}
-set.seed(42)
-
-protein_split <- initial_split(
-  model_data_protein,
-  prop = 0.80,
-  strata = age_group
-)
-
-protein_train <- training(protein_split)
-protein_test <- testing(protein_split)
-```
-
-Distribution: 
-
-```{r}
-table(protein_train$age_group)
-table(protein_test$age_group)
-```
-The distribution between age groups is similar. 
-
-Recipe: 
-
-```{r}
-protein_recipe <- recipe(
-  age_group ~ .,
-  data = protein_train
-) %>%
-  step_impute_median(all_numeric_predictors()) %>%
-  step_zv(all_predictors()) %>%
-  step_normalize(all_numeric_predictors())
-```
-
-Logistic regression model: 
-
-```{r}
-protein_logistic_model <- logistic_reg(
-  penalty = tune(),
-  mixture = tune()
-) %>%
-  set_engine("glmnet") %>%
-  set_mode("classification")
-```
-
-Create the workflow: 
-
-```{r}
-protein_workflow <- workflow() %>%
-  add_recipe(protein_recipe) %>%
-  add_model(protein_logistic_model)
-```
-
-Five-fold cross-validation: 
-
-```{r}
-set.seed(42)
-
-protein_folds <- vfold_cv(
-  protein_train,
-  v = 5,
-  strata = age_group
-)
-```
-
-Tuning grid: 
-
-```{r}
-protein_grid <- grid_space_filling(
-  penalty(),
-  mixture(),
-  size = 20
-)
-```
-
-Run the tuning: 
-
-```{r}
-set.seed(42)
-
-protein_tuning <- tune_grid(
-  protein_workflow,
-  resamples = protein_folds,
-  grid = protein_grid,
-  metrics = metric_set(roc_auc, accuracy, sens, spec),
-  control = control_grid(save_pred = TRUE)
-)
-```
-
-Select the best parameters: 
-
-```{r}
-best_protein_parameters <- select_best(
-  protein_tuning,
-  metric = "roc_auc"
-)
-
-best_protein_parameters
-```
-
-```{r}
-final_protein_workflow <- finalize_workflow(
-  protein_workflow,
-  best_protein_parameters
-)
-```
-
-Evaulation of the model on the test set: 
-
-```{r}
-final_protein_fit <- last_fit(
-  final_protein_workflow,
-  split = protein_split,
-  metrics = metric_set(roc_auc, accuracy, sens, spec)
-)
-```
-
-```{r}
-collect_metrics(final_protein_fit)
-```
-
-Confusion matrix: 
-
-```{r}
-protein_predictions <- collect_predictions(final_protein_fit)
-
-library(ggplot2)
-
-protein_cm <- conf_mat(
-  protein_predictions,
-  truth = age_group,
-  estimate = .pred_class
-)
-cm_data <- as.data.frame(protein_cm$table)
-
-ggplot(cm_data, aes(x = Prediction, y = Truth, fill = Freq)) +
-  geom_tile(color = "white", linewidth = 1) +
-  geom_text(aes(label = Freq), size = 6, fontface = "bold") +
-  scale_fill_gradient(
-    low = "white",
-    high = "steelblue"
-  ) +
-  labs(
-    title = "Confusion Matrix – Protein-only Logistic Regression",
-    x = "Predicted age group",
-    y = "Actual age group",
-    fill = "Number of samples"
-  ) +
-  theme_minimal() +
-  theme(
-    plot.title = element_text(
-      hjust = 0.5,
-      face = "bold"
-    ),
-    axis.text = element_text(size = 11)
-  )
-```
-
-
-## Conclusion and Limitations
+## Conclusion and Limitations Machine learning application 
 
 Conclusions: 
 - the full model performs best, suggesting that protein abundance, CMV status, sex and batch provide additional predictive information.
