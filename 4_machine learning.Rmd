@@ -11,6 +11,9 @@ library(glmnet)
 library(ranger)
 library(tidymodels)
 library(ggplot2)
+library(broom)
+library(dplyr)
+library(purrr)
 ```
 
 ```{r}
@@ -35,9 +38,9 @@ Our dataset contains repeated samples from the same donors (see part 1), and age
 | Role | Variable | Purpose |
 |---|---|---|
 | Target | subject.ageGroup | Young Adult vs Older Adult |
-| Predictors | 1,294 protein NPX values | Main biological features |
-| Additional predictors | subject.CMVStatus, subject.biologicalSex | Account for CMV differences and sex differences |
-| Technical predictor | olink_batch_id | Account for technical batch variation |
+| Features | 1,294 protein NPX values | Main biological features |
+| Additional features | subject.CMVStatus, subject.biologicalSex | Account for CMV differences and sex differences |
+| Technical feature | olink_batch_id | Account for technical batch variation |
 | Identifier | 	subject.subjectGuid, sample_kit_id | 	Identify donors, Match the protein and metadata tables |
 
 ```{r}
@@ -45,7 +48,7 @@ metadata_day0 <- meta %>%
   filter(sample.visitName == "Flu Year 1 Day 0")
 ```
 
-Next we merge the protein data with the metadata: 
+Next we merge the protein data with the metadata based on the "sample_kit_id", present in both datasets: 
 
 ```{r}
 protein_meta <- proteins %>%
@@ -148,7 +151,7 @@ It is important that we do not include donor IDs, sample IDs, visit names or oth
 
 ## Step 3: Split the data in test and training sets 
 
-We need to separate datasets for training and evaluating the model.
+We need to separate the data for training and evaluating the model.
 
 We will use: 
 - 80% training data: used to train the model and perform cross-validation.
@@ -173,7 +176,7 @@ table(train_data$age_group)
 table(test_data$age_group)
 ```
 
-The age groups are equally distributed among the training and testing dataset 
+The age groups are equally distributed among the training and testing dataset. 
 
 The test set must remain untouched while selecting models and tuning hyperparameters.
 
@@ -367,91 +370,117 @@ Test-set results:
 collect_metrics(final_logistic_fit)
 ```
 
-Create a plot to visualize: 
-
-```{r}
-best_ridge_score <- show_best(
-  ridge_tuning,
-  metric = "roc_auc",
-  n = 1
-) %>%
-  pull(mean)
-```
-
-```{r}
-library(ggplot2)
-library(dplyr)
-
-# Select random forest results
-forest_results <- rf_depth_results
-
-# Convert maximum tree depth to text
-# so that unlimited depth can be displayed
-forest_results <- forest_results %>%
-  mutate(
-    depth_labels = ifelse(
-      max_depth == 0,
-      "None",
-      as.character(max_depth)
-    )
-  )
-
-# Generate plot
-ggplot(forest_results, aes(x = depth_labels, group = 1)) +
-
-  # Random forest training scores
-  geom_line(
-    aes(y = training_auc, color = "Random forest: training ROC-AUC")
-  ) +
-  geom_point(
-    aes(y = training_auc, color = "Random forest: training ROC-AUC"),
-    size = 2
-  ) +
-
-  # Random forest cross-validation scores
-  geom_line(
-    aes(y = cv_auc, color = "Random forest: cross-validated ROC-AUC")
-  ) +
-  geom_point(
-    aes(y = cv_auc, color = "Random forest: cross-validated ROC-AUC"),
-    size = 2
-  ) +
-
-  # Best Ridge cross-validation score
-  geom_hline(
-    yintercept = best_ridge_score,
-    color = "grey40",
-    linetype = "dashed"
-  ) +
-
-  labs(
-    x = "Maximum tree depth",
-    y = "ROC-AUC",
-    color = "",
-    title = "Random Forest vs Ridge Performance"
-  ) +
-
-  scale_color_manual(
-    values = c(
-      "Random forest: training ROC-AUC" = "steelblue",
-      "Random forest: cross-validated ROC-AUC" = "coral"
-    )
-  ) +
-
-  theme_minimal() +
-
-  theme(
-    plot.title = element_text(hjust = 0.5, face = "bold"),
-    legend.position = "top"
-  )
-```
-
-
 Conclusion:
 - Accuracy: 94,7% correctly classified samples.
 - Sensitivity: 100% of young adults are correctly classified as young adults.
 - Specificity: 88% of older adults are correctly classified as older adults.
-- Area Under the Receiver Operating Characteristic Curve (ROC_AUC) = 1: the model perfectly separates young adults from older adults based on their predicted probabilities.
+- The logistic regression model achieved an ROC-AUC of 1.00 on the independent test set, indicating perfect ranking of Young Adult and Older Adult samples in this particular test set. However, the specificity was approximately 88%, showing that not all Older Adult samples were correctly classified at the default classification threshold. Given the small test set, these results should be interpreted cautiously.
+
+Check the accuracy of the training data versus the validation data:
+
+```{r}
+# Calculate training and validation accuracy for each fold
+accuracy_results <- map_dfr(seq_along(folds$splits), function(i) {
+
+  # Divide the fold into training and validation data
+  fold_train <- analysis(folds$splits[[i]])
+  fold_validation <- assessment(folds$splits[[i]])
+
+  # Fit the selected logistic regression model
+  fold_model <- fit(
+    final_logistic_workflow,
+    data = fold_train
+  )
+
+  # Predict the training data
+  train_predictions <- predict(
+    fold_model,
+    new_data = fold_train
+  ) %>%
+    bind_cols(fold_train %>% select(age_group))
+
+  # Predict the validation data
+  validation_predictions <- predict(
+    fold_model,
+    new_data = fold_validation
+  ) %>%
+    bind_cols(fold_validation %>% select(age_group))
+
+  # Calculate accuracy
+  tibble(
+    Fold = paste("Fold", i),
+
+    Training_accuracy = accuracy(
+      train_predictions,
+      truth = age_group,
+      estimate = .pred_class
+    )$.estimate,
+
+    Validation_accuracy = accuracy(
+      validation_predictions,
+      truth = age_group,
+      estimate = .pred_class
+    )$.estimate
+  )
+})
+
+accuracy_results
+```
+
+Visualize: 
+
+```{r}
+accuracy_plot_data <- accuracy_results %>%
+  pivot_longer(
+    cols = c(Training_accuracy, Validation_accuracy),
+    names_to = "Dataset",
+    values_to = "Accuracy"
+  )
+
+ggplot(
+  accuracy_plot_data,
+  aes(
+    x = Fold,
+    y = Accuracy,
+    color = Dataset,
+    group = Dataset
+  )
+) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 3) +
+
+  scale_color_manual(
+    values = c(
+      "Training_accuracy" = "steelblue",
+      "Validation_accuracy" = "coral"
+    ),
+    labels = c(
+      "Training_accuracy" = "Training accuracy",
+      "Validation_accuracy" = "Validation accuracy"
+    )
+  ) +
+
+  scale_y_continuous(
+    limits = c(0, 1),
+    labels = scales::percent
+  ) +
+
+  labs(
+    title = "Training vs Validation Accuracy – Logistic Regression",
+    x = "Cross-validation fold",
+    y = "Accuracy",
+    color = "Dataset"
+  ) +
+
+  theme_minimal() +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold"),
+    legend.position = "bottom"
+  )
+```
+
+- Both validation and training accuracy are high and similar meaning that there's good generalisation within the cross-validation data
+- However, the five validation folds are relatively small, so some variation in accuracy is expected
 
 
 ## Step 8: Visualization of the prediction performance
@@ -499,7 +528,6 @@ autoplot(
   )
 ```
 
-
 Next, we will also plot a ROC curve to show the trade-off between sensitivity and the false-positive rate at different classification thresholds.
 
 ```{r}
@@ -526,15 +554,16 @@ autoplot(roc_data) +
 ```
 
 However, with only 19 test samples, the estimated ROC-AUC is quite unstable.
+We also need to keep in mind that ROC-AUC measures ranking across thresholds, whereas sensitivity and specificity measure classification at a particular threshold.
 
 ## Step 9: Investigation of which proteins contribute to the predictors
 
 We will inspect the fitted model parameters and extract (useful) biological insights. We will do this by examining the coefficients of logistic regression and calculating feature importance.
 
+
 Extracting logistic regression coefficients: 
 
 ```{r}
-library(broom)
 
 coefficients <- tidy(
   extract_fit_parsnip(final_logistic_fit$.workflow[[1]])
@@ -570,6 +599,7 @@ protein_importance <- coefficients %>%
 
 head(protein_importance, 20)
 ```
+These coefficients represent predictive contributions, not evidence that these proteins are statistically significantly different between age groups.
 
 Because the protein features were standardized, the coefficients are on a comparable scale.
 
@@ -771,56 +801,240 @@ autoplot(rf_roc) +
   )
 ```
 
+Fitting a separate ridge model which will give a genuine Ridge model to compare with the random forest: 
+
+```{r}
+# Ridge logistic regression
+ridge_model <- logistic_reg(
+  penalty = tune(),
+  mixture = 0
+) %>%
+  set_engine("glmnet") %>%
+  set_mode("classification")
+
+# Workflow
+ridge_workflow <- workflow() %>%
+  add_recipe(preprocessing_recipe) %>%
+  add_model(ridge_model)
+
+# Hyperparameter grid
+ridge_grid <- grid_regular(
+  penalty(),
+  levels = 20
+)
+
+# Cross-validation
+set.seed(42)
+
+ridge_tuning <- tune_grid(
+  ridge_workflow,
+  resamples = folds,
+  grid = ridge_grid,
+  metrics = metric_set(roc_auc)
+)
+
+# Best parameters
+best_ridge_parameters <- select_best(
+  ridge_tuning,
+  metric = "roc_auc"
+)
+
+# Best cross-validated ROC-AUC
+best_ridge_score <- show_best(
+  ridge_tuning,
+  metric = "roc_auc",
+  n = 1
+) %>%
+  pull(mean)
+
+best_ridge_parameters
+best_ridge_score
+```
+
+Investigating different maximum tree depths: 
+
+```{r}
+# Maximum tree depths to investigate
+max_depth_values <- c(2, 4, 6, 8, 12, 0)
+
+# Grid of mtry and min_n values
+rf_depth_grid <- expand_grid(
+  mtry = c(5, 15, 30),
+  min_n = c(2, 5)
+)
+
+set.seed(42)
+
+rf_depth_results <- map_dfr(
+  max_depth_values,
+  function(depth) {
+
+    # Define random forest model
+    rf_depth_model <- rand_forest(
+      trees = 500,
+      mtry = tune(),
+      min_n = tune()
+    ) %>%
+      set_engine(
+        "ranger",
+        max.depth = depth,
+        importance = "permutation"
+      ) %>%
+      set_mode("classification")
+
+    # Workflow
+    rf_depth_workflow <- workflow() %>%
+      add_recipe(preprocessing_recipe) %>%
+      add_model(rf_depth_model)
+
+    # Cross-validation
+    rf_depth_tuning <- tune_grid(
+      rf_depth_workflow,
+      resamples = folds,
+      grid = rf_depth_grid,
+      metrics = metric_set(roc_auc)
+    )
+
+    # Select best parameters
+    best_parameters_depth <- select_best(
+      rf_depth_tuning,
+      metric = "roc_auc"
+    )
+
+    # Best cross-validation score
+    cv_auc <- show_best(
+      rf_depth_tuning,
+      metric = "roc_auc",
+      n = 1
+    ) %>%
+      pull(mean)
+
+    # Fit best model on training data
+    final_rf_depth_workflow <- finalize_workflow(
+      rf_depth_workflow,
+      best_parameters_depth
+    )
+
+    final_rf_depth_fit <- fit(
+      final_rf_depth_workflow,
+      data = train_data
+    )
+
+    # Predict training data
+    rf_train_predictions <- predict(
+      final_rf_depth_fit,
+      new_data = train_data,
+      type = "prob"
+    ) %>%
+      bind_cols(train_data %>% select(age_group))
+
+    # Training ROC-AUC
+    training_auc <- roc_auc(
+      rf_train_predictions,
+      truth = age_group,
+      `.pred_Young Adult`,
+      event_level = "first"
+    ) %>%
+      pull(.estimate)
+
+    tibble(
+      max_depth = depth,
+      training_auc = training_auc,
+      cv_auc = cv_auc
+    )
+  }
+)
+
+rf_depth_results
+```
+
+
+Plot:
+```{r}
+rf_depth_results <- rf_depth_results %>%
+  mutate(
+    depth_labels = factor(
+      max_depth,
+      levels = max_depth_values,
+      labels = c("2", "4", "6", "8", "12", "Unlimited")
+    )
+  )
+
+ggplot(
+  rf_depth_results,
+  aes(x = depth_labels, group = 1)
+) +
+
+  geom_line(
+    aes(y = training_auc, color = "Training ROC-AUC")
+  ) +
+  geom_point(
+    aes(y = training_auc, color = "Training ROC-AUC"),
+    size = 2
+  ) +
+
+  geom_line(
+    aes(y = cv_auc, color = "Cross-validation ROC-AUC")
+  ) +
+  geom_point(
+    aes(y = cv_auc, color = "Cross-validation ROC-AUC"),
+    size = 2
+  ) +
+
+  geom_hline(
+    yintercept = best_ridge_score,
+    color = "grey40",
+    linetype = "dashed"
+  ) +
+
+  labs(
+    title = "Random Forest vs Ridge Performance",
+    x = "Maximum tree depth",
+    y = "ROC-AUC",
+    color = "Model performance"
+  ) +
+
+  scale_color_manual(
+    values = c(
+      "Training ROC-AUC" = "steelblue",
+      "Cross-validation ROC-AUC" = "coral"
+    )
+  ) +
+
+  theme_minimal() +
+  theme(
+    plot.title = element_text(
+      hjust = 0.5,
+      face = "bold"
+    ),
+    legend.position = "top"
+  )
+```
+Interpretation plot:
+- these results suggest that the random forest performs very well, but increasing tree depth does not improve its generalisation performance.
+- There is a relatively small gap between training and cross-validation ROC-AUC, suggesting that there is no major loss of predictive performance when moving to unseen validation data.
 
 Conclusion:
 - Accuracy: 94,7% correctly classified samples.
 - Sensitivity: 90% of young adults are correctly classified as young adults.
 - Specificity: 100% of older adults are correctly classified as older adults.
-- Area Under the Receiver Operating Characteristic Curve (ROC_AUC) = 1: the model perfectly separates young adults from older adults based on their predicted probabilities.
+- The logistic regression model achieved an ROC-AUC of 1.00 on the independent test set, indicating perfect ranking of Young Adult and Older Adult samples in this particular test set. However, the specificity was approximately 88%, showing that not all Older Adult samples were correctly classified at the default classification threshold. Given the small test set, these results should be interpreted cautiously.
 
 
 **Comparison random forest and logistic regression:**
 
 ```{r}
-# ROC curve for logistic regression
-logistic_roc <- roc_curve(
-  test_predictions,
-  truth = age_group,
-  `.pred_Young Adult`,
-  event_level = "first"
-) %>%
-  mutate(Model = "Logistic regression")
-
-
-# ROC curve for random forest
-rf_roc <- roc_curve(
-  rf_predictions,
-  truth = age_group,
-  `.pred_Young Adult`,
-  event_level = "first"
-) %>%
-  mutate(Model = "Random forest")
-
-
-# Combine ROC curve data
-combined_roc <- bind_rows(
-  logistic_roc,
-  rf_roc
-)
-
-
-# Plot both ROC curves
 ggplot(
   combined_roc,
   aes(
     x = 1 - specificity,
     y = sensitivity,
-    color = Model
+    color = Model,
+    linetype = Model
   )
 ) +
   geom_line(linewidth = 1.2) +
 
-  # Reference line representing random classification
   geom_abline(
     intercept = 0,
     slope = 1,
@@ -837,30 +1051,36 @@ ggplot(
     )
   ) +
 
+  scale_linetype_manual(
+    values = c(
+      "Logistic regression" = "solid",
+      "Random forest" = "dashed"
+    )
+  ) +
+
   labs(
     title = "ROC Curve – Model Comparison",
     x = "False Positive Rate (1 - Specificity)",
     y = "Sensitivity",
-    color = "Model"
+    color = "Model",
+    linetype = "Model"
   ) +
 
   theme_minimal() +
   theme(
-    plot.title = element_text(
-      hjust = 0.5,
-      face = "bold"
-    ),
+    plot.title = element_text(hjust = 0.5, face = "bold"),
     legend.position = "bottom"
   )
 ```
 
+Interpretation: 
+- Both models have identical ROC curves and AUC values, meaning that they have similar abilities to distinguish between Young Adults and Older Adults on our (small) test set.
 
-
+Comparison:
 - The random forest model and logistic regression model have an equal accuracy, this means that they're both able to make a correct prediction for 94.7% of samples. 
 - The logistic regression model has a higher sensitivity (100%) than the random forest model (90%), this means that the logistic regression model is better at correctly classifying young adults. 
 - The random forest model has a higher specificity (100%), than the logistic regression model (88%), this means that the random forest model is better at correctly classifying older adults. 
 - both models perfectly separate young adults from older adults based on their predicted probabilities.
-
 
 Based on these results we can conclude that both models are equally accurate and have the same ROC-AUC score. The main difference between these models is the type of classification error: the random forest correctly identifies all older adults, but misclassifies some young adults, the logistic regression model correctly identifies all young adults, but misclassifies some older adults.
 
@@ -939,10 +1159,9 @@ Conclusion:
 - The covariate-only model performs poorly, suggesting that CMV status, sex and batch alone are insufficient to distinguish Young Adults from Older Adults accurately.
 
 
-## Conclusion and Limitations Machine learning application 
-
-Conclusions: 
-- the full model performs best, suggesting that protein abundance, CMV status, sex and batch provide additional predictive information.
+## Limitations Machine learning application 
 
 Limitations: 
 - Because we only have 92 donors and 1,294 protein predictors, even with cross-validation and regularization, perfect classification performance should be interpreted cautiously. Also, because age group and cohort are completely confounded in our dataset, we cannot conclude that the model is identifying biological ageing specifically.
+- We excluded cohort as a predictor because it would directly encode the target. However, excluding cohort does not necessarily eliminate the confounding as differences in sample collection, storage, recruitment or other technical/biological characteristics could also be reflected in the plasma protein profiles.
+- We need a larger sample size to be able 
