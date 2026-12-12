@@ -374,7 +374,7 @@ Conclusion:
 - Accuracy: 94,7% correctly classified samples.
 - Sensitivity: 100% of young adults are correctly classified as young adults.
 - Specificity: 88% of older adults are correctly classified as older adults.
-- The logistic regression model achieved an ROC-AUC of 1.00 on the independent test set, indicating perfect ranking of Young Adult and Older Adult samples in this particular test set. However, the specificity was approximately 88%, showing that not all Older Adult samples were correctly classified at the default classification threshold. Given the small test set, these results should be interpreted cautiously.
+- The logistic regression model achieved a ROC-AUC of 1.00 on the independent test set, indicating perfect ranking of Young Adult and Older Adult samples in this particular test set. However, the specificity was approximately 88%, showing that not all Older Adult samples were correctly classified at the default classification threshold. Given the small test set, these results should be interpreted cautiously.
 
 Check the accuracy of the training data versus the validation data:
 
@@ -604,8 +604,8 @@ These coefficients represent predictive contributions, not evidence that these p
 Because the protein features were standardized, the coefficients are on a comparable scale.
 
 Interpretation: 
-- Positive coefficient: higher protein abundance contributes to predicting the positive class, Young Adult.
-- Negative coefficient: higher protein abundance contributes to predicting Older Adult.
+- Positive coefficient: higher protein abundance contributes to predicting the positive class, Older Adult.
+- Negative coefficient: higher protein abundance contributes to predicting Young Adult.
 - Coefficient equal to zero: the elastic-net model has excluded that feature.
 
 
@@ -635,8 +635,8 @@ ggplot(
   theme_minimal()
 ```
 Findings:
-- CXCL17, LTBP2 and NEFL are the most predictive proteins for Young Adults 
-- RET, PODXL2 and CTSV are the most predictive proteins for Older Adults 
+- CXCL17, LTBP2 and NEFL are the most predictive proteins for Older Adults 
+- RET, PODXL2 and CTSV are the most predictive proteins for Young Adults 
 
 Note: 
 - These coefficients indicate predictive contributions, not statistical significance or causality. In addition, correlated proteins can share or redistribute predictive information, so a protein with a small coefficient is not necessarily biologically unimportant.
