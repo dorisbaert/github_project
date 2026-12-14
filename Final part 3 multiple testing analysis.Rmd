@@ -1,10 +1,15 @@
 ---
-title: "R Notebook"
-output: html_notebook
+title: "Part 3: Multiple testing"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
 ---
 **PART 3: Multiple Testing Analysis**
 
 #Loading required packages
+
 ```{r}
 # Install once in the console (not in this notebook):
 # install.packages("tidyverse")
@@ -19,6 +24,7 @@ library(pheatmap)
 
 
 #Loading preprocessed data
+
 ```{r}
 mat <- read_csv("results/olink_filtered.csv") %>%
   column_to_rownames("sample_kit_id") %>%
@@ -44,6 +50,7 @@ dim(meta_s)   # 867 rows
 ```
 
 # Selecting one measurement per participant
+
 ```{r}
 ## select the earliest measurement for each participant
 meta_p <- meta_s %>%
@@ -80,6 +87,7 @@ table(meta_p$olink_batch_id, meta_p$subject.ageGroup)   # nu nog 4 batches
 
 
 # Linear model and multiple testing correction
+
 ```{r}
 ## Prepare protein expression matrix
 expr_g <- t(mat_p)      # limma wants proteins as rows
@@ -121,6 +129,7 @@ res
 
 
 # Visualisation of results: Volcano plot
+
 ```{r}
 ## Create output directories
 dir.create("figures", showWarnings = FALSE)
@@ -154,6 +163,7 @@ ggsave("figures/volcano_part3.png", p_volcano, width = 16, height = 11, units = 
 
 
 # Selection of 15 top hits of results
+
 ```{r}
 top_hits <- res %>%
   slice_min(adj.P.Val, n = 15) %>%
@@ -169,6 +179,7 @@ write_csv(top_hits, "results/part3_top_hits.csv")
 
 
 # Visualisation of results: Volcano plot
+
 ```{r}
 # 1. De significante eiwitten
 sig_proteins <- res %>% slice_min(adj.P.Val, n = 15) %>% pull(protein)
@@ -203,6 +214,7 @@ dev.off()
 ```
 
 # Exporting the results
+
 ```{r}
 ## Export results to CSV
 write_csv(res %>% select(protein, logFC, P.Value, adj.P.Val) %>%
