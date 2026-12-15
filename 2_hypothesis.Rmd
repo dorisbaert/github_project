@@ -262,7 +262,7 @@ wilcox.test(CGA ~ subject.ageGroup, data = filter(d0, subject.biologicalSex == "
 wilcox.test(CGA ~ subject.ageGroup, data = filter(d0, subject.biologicalSex == "Male"))
 ```
 
-**3. Robust standard errors (HC3).** The Wilcoxon test checks the age effect within each sex, but not the interaction itself. Robust (HC3) standard errors do test the interaction, and they allow the spread to differ between the four groups. The estimates stay the same; only the standard errors, and therefore the p-values and CIs, are recalculated. This method was not covered in the course; we use the `sandwich` and `lmtest` packages.
+**3. Robust standard errors (HC3).** The Wilcoxon test checks the age effect within each sex, but not the interaction itself. Robust (HC3) standard errors do test the interaction, and they allow the spread to differ between the four groups. The estimates stay the same; only the standard errors, and therefore the p-values and CIs, are recalculated. We use the `sandwich` and `lmtest` packages.
 
 ```{r cga-sensitivity-hc3}
 library(sandwich)   # vcovHC(): robust standard errors
