@@ -790,6 +790,25 @@ p_both
 ggsave("figures/pca_before_after_batch_correction.png", p_both, width = 24, height = 10, units = "cm")
 ```
 
+```{r report-figures-part1}
+# compact PCA plots for the combined report figure (A has no legend, B shows the shared legend)
+p_pca_before_small <- ggplot(scores_before, aes(PC1, PC2, colour = olink_batch_id, shape = subject.ageGroup)) +
+  geom_point(size = 0.3, alpha = 0.8) +
+  scale_color_brewer(palette = "Dark2") +
+  labs(x = "PC1 (25.7%)", y = "PC2 (9.0%)", colour = "Batch", shape = "Age group") +
+  theme_classic(base_size = 7)
+
+p_pca_after_small <- ggplot(scores_after, aes(PC1, PC2, colour = olink_batch_id, shape = subject.ageGroup)) +
+  geom_point(size = 0.3, alpha = 0.8) +
+  scale_color_brewer(palette = "Dark2") +
+  labs(x = "PC1 (16.6%)", y = "PC2 (9.0%)", colour = "Batch", shape = "Age group") +
+  guides(colour = guide_legend(ncol = 1)) +
+  theme_classic(base_size = 7)
+
+saveRDS(p_pca_before_small, "figures/report_A.rds")
+saveRDS(p_pca_after_small,  "figures/report_B.rds")
+```
+
 **Interpretation:** each point is one sample, coloured by batch and shaped by age group. **Before correction**, the samples form clear groups by colour (batch): PC1 separates batch Q-04064 from the rest, and PC2 separates Q-02017 and 20212223 from the other batches. The age groups (shapes) are mixed. **After correction**, the colours are mixed, so batch no longer drives the main patterns.
 
 ## How much of each component is explained by batch, age group and donor?

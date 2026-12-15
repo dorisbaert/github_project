@@ -146,6 +146,20 @@ p_cga
 
 ggsave("figures/cga_age_sex_report.png", p_cga + labs(title = NULL), width = 15, height = 10, units = "cm")
 ```
+```{r report-figure-part2}
+# compact CGA plot for the combined report figure (small points and thin lines)
+p_cga_small <- ggplot(d0, aes(x = subject.ageGroup, y = CGA, fill = subject.ageGroup)) +
+  geom_boxplot(outlier.shape = NA, alpha = 0.5, linewidth = 0.25) +
+  geom_jitter(width = 0.15, size = 0.3, alpha = 0.7) +
+  facet_grid(~ subject.biologicalSex) +
+  scale_fill_manual(values = c("Young Adult" = "#56B4E9", "Older Adult" = "#E69F00"),
+                    guide = "none") +
+  scale_x_discrete(labels = c("Young", "Older")) +
+  labs(x = NULL, y = "CGA (NPX)") +
+  theme_classic(base_size = 7)
+
+saveRDS(p_cga_small, "figures/report_C.rds")
+```
 
 The figure shows the interaction visually: the difference between the two age groups is much larger in women than in men. Young women also show the largest spread.
 

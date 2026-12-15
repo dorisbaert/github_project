@@ -960,7 +960,7 @@ rf_depth_results <- rf_depth_results %>%
     )
   )
 
-ggplot(
+p_rf <- ggplot(
   rf_depth_results,
   aes(x = depth_labels, group = 1)
 ) +
@@ -1024,7 +1024,14 @@ Conclusion:
 **Comparison random forest and logistic regression:**
 
 ```{r}
-ggplot(
+# ROC data of both models in one table, with a column saying which model it is
+combined_roc <- bind_rows(
+  roc_data %>% mutate(Model = "Logistic regression"),
+  rf_roc   %>% mutate(Model = "Random forest"))
+```
+
+```{r}
+p_rf <- ggplot(
   combined_roc,
   aes(
     x = 1 - specificity,
@@ -1071,6 +1078,7 @@ ggplot(
     plot.title = element_text(hjust = 0.5, face = "bold"),
     legend.position = "bottom"
   )
+p_rf
 ```
 
 Interpretation: 
@@ -1165,3 +1173,35 @@ Limitations:
 - Because we only have 92 donors and 1,294 protein predictors, even with cross-validation and regularization, perfect classification performance should be interpreted cautiously. Also, because age group and cohort are completely confounded in our dataset, we cannot conclude that the model is identifying biological ageing specifically.
 - We excluded cohort as a predictor because it would directly encode the target. However, excluding cohort does not necessarily eliminate the confounding as differences in sample collection, storage, recruitment or other technical/biological characteristics could also be reflected in the plasma protein profiles.
 - We need a larger sample size to be able 
+
+```{r report-figures-part4}
+# compact ROC curve for the combined report figure (original style)
+p_roc_small <- ggplot(combined_roc, aes(x = 1 - specificity, y = sensitivity,
+                                        color = Model, linetype = Model)) +
+  geom_line(linewidth = 0.6) +
+  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey50") +
+  coord_equal() +
+  scale_color_manual(values = c("Logistic regression" = "steelblue", "Random forest" = "coral")) +
+  scale_linetype_manual(values = c("Logistic regression" = "solid", "Random forest" = "dashed")) +
+  labs(x = "False Positive Rate (1 - Specificity)", y = "Sensitivity",
+       color = "Model", linetype = "Model") +
+  theme_minimal(base_size = 7)
+
+# compact random forest vs ridge plot, built directly from rf_depth_results
+rf_plot_data <- rf_depth_results %>%
+  mutate(depth = factor(max_depth, levels = c(2, 4, 6, 8, 12, 0),
+                        labels = c("2", "4", "6", "8", "12", "None")))
+
+p_rf_small <- ggplot(rf_plot_data, aes(x = depth, group = 1)) +
+  geom_line(aes(y = training_auc, color = "Training")) +
+  geom_point(aes(y = training_auc, color = "Training"), size = 1) +
+  geom_line(aes(y = cv_auc, color = "Cross-\nvalidation")) +
+  geom_point(aes(y = cv_auc, color = "Cross-\nvalidation"), size = 1) +
+  geom_hline(yintercept = best_ridge_score, color = "grey40", linetype = "dashed", linewidth = 0.3) +
+  scale_color_manual(values = c("Training" = "steelblue", "Cross-\nvalidation" = "coral")) +
+  labs(x = "Maximum tree depth", y = "ROC-AUC", color = "ROC-AUC") +
+  theme_classic(base_size = 7)
+
+saveRDS(p_roc_small, "figures/report_F.rds")
+saveRDS(p_rf_small,  "figures/report_G.rds")
+```

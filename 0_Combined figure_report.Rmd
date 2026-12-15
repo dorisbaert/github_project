@@ -1,0 +1,35 @@
+---
+---
+title: "Combined figure for the report"
+output: html_document
+---
+
+The figures are made in Parts 1-4 with small text and points and combined here with `patchwork`, which was not covered in the course (install once in the Console: `install.packages("patchwork")`). Every plot area gets the same shape (aspect ratio), so the panels have the same proportions.
+
+```{r combined-figure, fig.width = 7.1, fig.height = 3.6}
+library(tidyverse)
+library(patchwork)
+
+A <- readRDS("figures/report_A.rds") + labs(tag = "A") + theme(legend.position = "none")
+B <- readRDS("figures/report_B.rds") + labs(tag = "B")
+C <- readRDS("figures/report_C.rds") + labs(tag = "C")
+D <- readRDS("figures/report_D.rds") + labs(tag = "D")
+E <- readRDS("figures/report_E.rds") + labs(tag = "E")
+F <- readRDS("figures/report_F.rds") + labs(tag = "F")
+G <- readRDS("figures/report_G.rds") + labs(tag = "G")
+
+small_text <- theme(text = element_text(size = 6), axis.text = element_text(size = 5),
+                    legend.text = element_text(size = 4.5), legend.title = element_text(size = 5),
+                    legend.key.size = unit(0.15, "cm"), legend.margin = margin(0, 0, 0, 0),
+                    plot.tag = element_text(size = 8, face = "bold"),
+                    plot.margin = margin(2, 2, 2, 2))
+
+row1 <- (A + B + C + D + plot_layout(nrow = 1, widths = c(1, 1, 1.3, 1.2))) & small_text
+row2 <- (free(E) + F + G + plot_layout(nrow = 1, widths = c(2.4, 1.1, 1.1))) & small_text
+row2[[2]] <- row2[[2]] + theme(plot.margin = margin(t = 2, r = 2, b = 28, l = 2))   # F a bit higher
+
+fig <- wrap_elements(full = row1) / wrap_elements(full = row2) + plot_layout(heights = c(0.8, 1))
+ggsave("figures/figure_combined.png", fig, width = 18, height = 9.1, units = "cm", dpi = 300)
+
+fig
+```
