@@ -1243,32 +1243,27 @@ The age effect on CGA differs strongly between men and women.
 
 **PART 3: Multiple testing**
 
+#Introduction
+
+Research question: Which plasma proteins differ in abundance between young and older adults, after adjusting for sex, CMV status and batch? 
+
+We tested all 1,294 proteins that remained after preprocessing (Part 1).
+
 #Loading required packages
+The packages "Tidyverse" and "limma" are already loaded in Part 1.
 
 ```{r}
 # Install once in the console (not in this notebook):
-# install.packages("tidyverse")
 # install.packages("pheatmap")
-# install.packages("BiocManager")
-# BiocManager::install("limma")
 
-library(tidyverse)
-library(limma)
 library(pheatmap)
 ```
 
+Part 1 created `mat` (867 samples × 1,294 proteins, not batch-corrected) and the cleaned metadata `meta`, so the files are not read again. 
 
 #Loading preprocessed data
 
 ```{r}
-mat <- read_csv("results/olink_filtered.csv") %>%
-  column_to_rownames("sample_kit_id") %>%
-  as.matrix()
-
-meta  <- read_csv("data/sample_metadata.csv",
-                  col_types = cols(olink_batch_id = col_character()))
-annot <- read_csv("data/protein_annotation.csv")
-
 meta <- meta %>%
   mutate(subject.ageGroup = factor(subject.ageGroup,
                                    levels = c("Young Adult", "Older Adult")),
@@ -1285,6 +1280,7 @@ dim(meta_s)   # 867 rows
 ```
 
 # Selecting one measurement per participant
+Age group is a property of the donor, and repeated samples of one donor are not independent. We therefore use one sample per donor: the earliest one.
 
 ```{r}
 ## select the earliest measurement for each participant
@@ -1312,16 +1308,23 @@ mat_p <- mat[meta_p$sample_kit_id, ]
 ## Check dimensions
 dim(mat_p)
 ```
+
 ```{r}
 # remove batch levels that no longer occur in the one-sample-per-participant data
 meta_p <- meta_p %>%
   mutate(olink_batch_id = droplevels(olink_batch_id))
 
+
 table(meta_p$olink_batch_id, meta_p$subject.ageGroup)   # nu nog 4 batches
 ```
 
+**Interpretation:**
+* 96 donors remain: 49 young and 47 older adults.
+* Only four of the six batches contain a first sample (Q-02017 and Q-04064 do not). Every remaining batch has both age groups, but the balance differs (batch 20201752: 32 young versus 10 older), so batch is included as a covariate.
 
-# Linear model and multiple testing correction
+# Linear model per protein and multiple testing correction
+
+For each protein, `limma` fits a linear model (protein level ~ age group + sex + CMV status + batch). `eBayes` makes the variance estimates more stable by sharing information between proteins. P-values are corrected with the Benjamini–Hochberg procedure (FDR).
 
 ```{r}
 ## Prepare protein expression matrix
@@ -1337,7 +1340,7 @@ design <- model.matrix(~ subject.ageGroup + subject.biologicalSex +
 
 ```{r}
 ##Check model coefficients
-colnames(design)
+colnames(design)  # 7 coefficients: intercept, age group, sex, CMV, 3 batches
 ```
 
 ```{r}
@@ -1362,6 +1365,7 @@ sum(res$significant)               # significant after correction
 res
 ```
 
+**Interpretation:** of the 1,294 proteins tested, 371 had a raw p-value below 0.05 and 227 (17.5%) remained significant after correction (FDR < 0.05). Of these, 210 were higher and 17 lower in older adults. A positive log2 fold change means a higher level in older adults.
 
 # Visualisation of results: Volcano plot
 
@@ -1392,10 +1396,11 @@ p_volcano
 ```
 
 ```{r}
-#Save volcano plot
+# Save volcano plot
 ggsave("figures/volcano_part3.png", p_volcano, width = 16, height = 11, units = "cm")
 ```
 
+**Interpretation:** most significant proteins (red) lie on the right, so they are higher in older adults. CXCL17 stands out (log2 fold change 1.30, adjusted p = 1.0 × 10⁻²²). The 15 proteins with the lowest adjusted p-value are labelled; with `check_overlap = TRUE` some labels can be hidden.
 
 # Selection of 15 top hits of results
 
@@ -1411,42 +1416,41 @@ top_hits <- res %>%
 top_hits
 write_csv(top_hits, "results/part3_top_hits.csv")
 ```
+**Interpretation:** 14 of the top 15 proteins are higher in older adults; only RET is lower (log2 fold change −0.65). 
 
+# Visualisation of results: Heatmap
 
-# Visualisation of results: Volcano plot
+Each protein is converted to a z-score (`scale = "row"`): red means higher and blue lower than the average of that protein across donors. Donors are ordered by age group.
 
 ```{r}
-# 1. De significante eiwitten
+# Top 15 proteins (lowest adjusted p-value)
 sig_proteins <- res %>% slice_min(adj.P.Val, n = 15) %>% pull(protein)
 length(sig_proteins)                  
 
-# 2. Hun waarden, één meting per persoon (eiwitten = rijen)
+# Values of top 15 proteins, one measurement per participant (proteins = rows)
 expr_sig <- t(mat_p[, sig_proteins])
 
-# 3. Personen sorteren: eerst Young Adult, dan Older Adult
-volgorde <- order(meta_p$subject.ageGroup)
-expr_sig <- expr_sig[, volgorde]
+# Sorting participants: first Young adult,then Older adult 
+col_order <- order(meta_p$subject.ageGroup)
+expr_sig <- expr_sig[, col_order]
 
-# 4. Gekleurde balk boven de heatmap met leeftijdsgroep en batch
-annotatie <- data.frame(Age_group = meta_p$subject.ageGroup[volgorde],
-                        Batch = meta_p$olink_batch_id[volgorde])
-rownames(annotatie) <- colnames(expr_sig)
+# Color bar for Age group and batch 
+annotation <- data.frame(Age_group = meta_p$subject.ageGroup[col_order],
+                        Batch = meta_p$olink_batch_id[col_order])
+rownames(annotation) <- colnames(expr_sig)
 
-# 5. Heatmap
-pheatmap(expr_sig,
-         scale = "row",
-         cluster_cols = FALSE,
-         cluster_rows = TRUE,
-         annotation_col = annotatie,
-         show_colnames = FALSE,
-         fontsize_row = 9,
-         main = "Top 15 proteins (lowest adjusted p-value)")
+# Heatmap
+pheatmap(expr_sig,scale = "row", cluster_cols = FALSE, cluster_rows = TRUE, annotation_col = annotation, show_colnames = FALSE, fontsize_row = 9,main = "Top 15 proteins (lowest adjusted p-value)")
+
+# save heatmap
 png("figures/heatmap_part3.png", width = 16, height = 11, units = "cm", res = 300)
 pheatmap(expr_sig, scale = "row", cluster_cols = FALSE, cluster_rows = TRUE,
-         annotation_col = annotatie, show_colnames = FALSE,
+         annotation_col = annotation, show_colnames = FALSE,
          fontsize_row = 9, main = "Top 15 proteins (lowest adjusted p-value)")
 dev.off()
 ```
+
+**Interpretation:** older adults mostly have higher z-scores for the 14 proteins that are higher in older adults, and lower z-scores for RET. Values vary between donors, and the heatmap is not batch-corrected: most young adults come from one batch, so part of the pattern can be technical.
 
 ```{r report-figures-part3}
 # compact volcano plot for the combined report figure
@@ -1511,6 +1515,12 @@ write_csv(res %>% select(protein, logFC, P.Value, adj.P.Val) %>%
             mutate(across(-protein, ~ signif(.x, 3))),
           "results/part3_results.csv")
 ```
+
+# Conclusion
+
+227 of 1,294 proteins differ significantly between young and older adults (FDR < 0.05), mostly higher in older adults, with CXCL17 as the strongest association. This is an association in a cross-sectional comparison; batch and age group are partly confounded, so batch adjustment is imperfect.
+_id)
+
 
 **PART 4: Machine learning**
 
