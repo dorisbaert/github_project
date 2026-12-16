@@ -9,6 +9,7 @@ output:
 
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+
 ```
 
 **Part 1: Data exploration, preprocessing and quality control**
@@ -925,8 +926,8 @@ Yes, after preprocessing, the dataset contains 867 samples from 96 donors and 1,
 
 | Issue | Evidence | Consequence for Parts 2–4 |
 |---|---|---|
-| **Repeated measures** | 867 samples from 96 donors (Q1); donor explains most of PC2–PC5 (Q5) | Samples of the same donor are not independent: use one sample per donor in Part 2, and split train and test data **per donor** in Part 4 |
-| **Batch effect** | Batch explains ~67% of PC1 before correction (Q5); data are not bridged | Use batch as a covariate in statistical models; use the batch-corrected data only for exploration and figures. In Part 4, estimate any correction on the training data only |
+| **Repeated measures** | 867 samples from 96 donors (Q1); donor explains most of PC2–PC5 (Q5) | Samples of the same donor are not independent: use one sample per donor in Parts 2–4 |
+| **Batch effect** | Batch explains ~67% of PC1 before correction (Q5); data are not bridged | Use batch as a covariate in statistical models; use the batch-corrected data only for exploration and figures. In Part 4, batch is a feature in the model (no correction applied) |
 | **Batch partly confounded with age** | Batch 20201752 is 76% young (Q3) | A strong batch correction could also remove part of a real age effect |
 | **Age = two separate groups** | Young 25–37, older 55–67, nobody in between (Q1) | Use age group as a binary variable; no conclusions about ages 38–54 |
 | **CMV more common in older donors** | 53% vs 39% CMV-positive, per donor (Q3) | Adjust for CMV status, as in the original study |
@@ -934,7 +935,7 @@ Yes, after preprocessing, the dataset contains 867 samples from 96 donors and 1,
 | **Removed proteins** | 187 of 1,481 removed: 9 merged duplicates, 21 with missing values, 9 replicates, 148 below LOD (Q4) | Check that proteins needed for a hypothesis are still in the data; otherwise use the unfiltered data where possible (e.g. CGA in Part 2) |
 
 
-# Save the data for Parts 2-4
+# Save the data for Parts 3-4
 
 | File | Content | Used for |
 |---|---|---|
