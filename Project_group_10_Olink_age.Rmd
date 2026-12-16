@@ -12,9 +12,9 @@ knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
 
 ```
 
-**Part 1: Data exploration, preprocessing and quality control**
+# **Part 1: Data exploration, preprocessing and quality control**
 
-# Introduction
+## Introduction
 
 We explore the Olink plasma proteomics data, look for quality problems, and prepare the data for the next parts. The notebook follows the six guiding questions of the assignment:
 
@@ -28,7 +28,7 @@ We explore the Olink plasma proteomics data, look for quality problems, and prep
 | Q6 | Is the preprocessed dataset suitable for the next parts? |
 
 
-# Load the data
+## Load the data
 
 We use three files:
 
@@ -55,9 +55,9 @@ identical(meta$sample_kit_id, npx$sample_kit_id)
 
 The samples are in the same order in the metadata and the protein file, so rows can be matched directly.
 
-# Q1: How many samples and features are there, and what is each variable type (nominal, ordinal, continuous, discrete)?
+## Q1: How many samples and features are there, and what is each variable type (nominal, ordinal, continuous, discrete)?
 
-## Number of samples and features
+### Number of samples and features
 
 ```{r q1-dimensions}
 dim(meta)    # rows = samples, columns = metadata variables
@@ -71,7 +71,7 @@ dim(annot)   # rows = proteins, columns = annotation columns
 | Protein data | 867 | 1,482 | 867 samples, 1,481 proteins (+ 1 column with the sample ID) |
 | Annotation | 1,481 | 12 | 1,481 proteins, 12 annotation variables |
 
-## Samples and donors
+### Samples and donors
 
 ```{r q1-donors}
 # the amount of samples and donors
@@ -108,7 +108,7 @@ ggplot(meta, aes(x = sample.subjectAgeAtDraw)) +
 * The age groups are balanced: 49 young donors (28 women, 21 men) and 47 older donors (27 women, 20 men).
 * Age forms two separate groups: young adults 25–37 years and older adults 55–67 years. Nobody is between 38 and 54, so age is in practice a two-group variable.
 
-## Variable types
+### Variable types
 
 `str()` shows how R stores each variable (text `chr` or number `num`) and its first values. Based on this and on the meaning of each variable, we decide the statistical type.
 
@@ -143,9 +143,9 @@ str(meta %>% select(subject.ageGroup, subject.biologicalSex, cmv_status, olink_b
 * Age group has the levels "Young Adult" and "Older Adult", in that order, so "Young Adult" is the reference group in later models.
 * Batch has 6 levels: one for each Olink batch.
 
-# Q2: Where are the missing values, why might they be missing, should missingness be handled and how?
+## Q2: Where are the missing values, why might they be missing, should missingness be handled and how?
 
-## Missing values in the metadata
+### Missing values in the metadata
 
 The variable `sample.visitDetails` uses the text "N/A - Flu-Series Timepoint Only" instead of a real missing value. R does not recognise this text as missing, so we first replace it with `NA`.
 
@@ -184,7 +184,7 @@ ggplot(meta_missing, aes(x = reorder(variable, pct_missing), y = pct_missing)) +
 * Most metadata variables are (almost) complete. The variables with the most missing values are CMV serology, anti-CCP and rheumatoid factor (~89%), eGFR (~83%), visit details (~70%), total protein (29%) and BMI (~21%).
 * Most of these are clinical lab values. Below we investigate why these variables are missing.
 
-### Why are they missing
+#### Why are they missing
 
 **CMV serology, anti-CCP and rheumatoid factor (~89% missing)** 
 Hypothesis: these tests were done only once per person, not at every blood draw. We check this for each of the three tests.
@@ -262,7 +262,7 @@ meta %>%
 
 **Interpretation:** BMI and height are always missing together and mostly missing in 2020-2021. This suggests that body measurements were sometimes not taken at a visit. These missing values can be accepted, since BMI is fairly stable in adults over this period.
 
-### How to handle the missingness
+#### How to handle the missingness
 
 | Pattern | Variables | % missing | Reason | Decision |
 |---|---|---|---|---|
@@ -308,7 +308,7 @@ tibble(sample_kit_id = npx$sample_kit_id,
 
 Missing values occur in all batches. Looking at the protein names, part of them are not real missing values: nine proteins appear twice, under an old and a new gene name. The old name was only used in batch 20201752, the new name in all other batches.
 
-### Merging duplicate assays
+#### Merging duplicate assays
 
 The annotation file marks proteins that share the same Olink ID.
 
@@ -354,7 +354,7 @@ dim(npx)
 
 The data now contain 1,472 proteins.
 
-### Remaining missing values
+#### Remaining missing values
 
 ```{r q2-after-merging-proteins}
 sum(is.na(npx))                      # total number of missing values
@@ -418,7 +418,7 @@ meta %>%
 
 Five batches have 4 plates, batch Q-04064 has 7 plates (144 samples). The gaps always cover whole plates or batches, so they are technical and not missing at random.
 
-### Decision on missing values
+#### Decision on missing values
 
 **We remove the 21 proteins with missing values** (done in Q4), because:
 
@@ -430,9 +430,9 @@ Five batches have 4 plates, batch Q-04064 has 7 plates (144 samples). The gaps a
 Proteins that are needed for a specific hypothesis (such as CGA in Part 2) can still be taken from the unfiltered data, as long as the samples used do not include the affected batch.
 
 
-# Q3: Are there samples or features that behave unlike the rest? Is that a technical error or interesting biology?
+## Q3: Are there samples or features that behave unlike the rest? Is that a technical error or interesting biology?
 
-## Samples
+### Samples
 
 For each sample we calculate the median and the spread (IQR) of all its NPX values. A sample with a very different median or spread may indicate a technical problem.
 
@@ -459,7 +459,7 @@ ggplot(sample_qc, aes(x = olink_batch_id, y = median_npx, fill = olink_batch_id)
 **Interpretation:** The median NPX per sample differs clearly between batches. Batch Q-04064 has a much lower median (about -0.1) than the other batches (about 0.25 to 0.5). Because every batch contains both young and older adults, this shift is a technical batch effect and not biology. Therefore, outliers must be judged within their own batch and not against all samples together.
 
 
-### Deviating samples within their batch
+#### Deviating samples within their batch
 
 To find samples that deviate within their own batch, we calculate a robust z-score for the median and IQR of each sample. It uses the median and the MAD (median absolute deviation) instead of the mean and SD, so that the outliers themselves do not affect it. Samples with |z| > 4 are flagged; we chose this strict threshold so that only clear deviations are flagged among the 867 samples.
 
@@ -497,7 +497,7 @@ meta %>%
 
 **Decision:** there is no clear evidence of a technical error, so we keep all samples. In Q5 we check that they do not dominate the PCA.
 
-## Proteins
+### Proteins
 
 For each protein we calculate the median, SD, minimum and maximum over all samples (after merging the duplicates, before filtering). The data still contain the missing values of Q2, so we first remove them with `filter(!is.na(NPX))`.
 
@@ -522,7 +522,7 @@ protein_qc %>% arrange(desc(npx_max)) %>% head(10)   # highest values
 
 A few proteins have a very large spread across samples (e.g. PNLIPRP2, IL5, IL10, GH1, PM20D1; sd 2.5 to 3.8 NPX). Negative NPX values are normal on a log2 scale. A large spread can be technical or biological so we check how much of it is explained by batch.
 
-### How much of each protein's variance is explained by batch
+#### How much of each protein's variance is explained by batch
 
 To judge whether a large spread is technical or biological, we calculate for each protein the R² of batch: the proportion of the variance that is explained by the differences between batch means. This is the same R² as in a linear model `lm(NPX ~ batch)`.
 
@@ -549,7 +549,7 @@ protein_r2 %>% arrange(desc(r2_batch)) %>% head(10)
 
 **Interpretation:** Batch explains a large part of the variance of many proteins: median R² 0.23, with 552 of the 1,472 proteins above 0.3 and 171 above 0.5 (e.g. DPEP2 0.97, MMP7 0.93, LTA4H 0.93, IL10 0.92). So the large spread of many proteins is largely technical, which is why we need to account for batch later (Q5 and Part 2).
 
-### The proteins with the largest spread
+#### The proteins with the largest spread
 
 ```{r q3-extremes, fig.height = 6}
 extreme <- protein_qc %>% arrange(desc(npx_sd)) %>% head(6)
@@ -583,9 +583,9 @@ npx_long %>%
 
 **Decision:** we do not remove proteins on their spread, minimum or maximum alone. The batch effect is handled in Q5 and as a covariate in Part 2.
 
-## Metadata
+### Metadata
 
-### Impossible values
+#### Impossible values
 
 ```{r q3-impossible}
 meta %>%
@@ -601,7 +601,7 @@ meta <- meta %>%
          am.weight = ifelse(am.weight == 0, NA, am.weight))
 ```
 
-### Sex, CMV status and batch
+#### Sex, CMV status and batch
 
 ```{r q3-meta}
 # are sex and CMV status constant within a donor? (expected: 96 donors with 1 and 1)
@@ -627,7 +627,7 @@ meta %>%
 * **Batch and age group are partly confounded:** batch 20201752 has 76% young samples (119 of 156), while the other batches have more older samples (up to 65% in Q-02017). Every batch contains both age groups, so a correction for batch is still possible.
 * CMV is somewhat more common in older donors: 53% of older adults versus 39% of young adults are CMV-positive, counted per donor. (Counted per sample, the difference looks larger, because donors contribute different numbers of samples.) We adjust for CMV status in Part 2, as in the original study.
 
-# Q4: Are there pre-processing steps needed on the data (normalization, log-transformation, standardization, filtering, etc)?
+## Q4: Are there pre-processing steps needed on the data (normalization, log-transformation, standardization, filtering, etc)?
 
 | Step | What | Why |
 |---|---|---|
@@ -640,7 +640,7 @@ meta %>%
 | Standardisation | only inside the PCA (`scale. = TRUE`) | otherwise proteins with a large spread dominate the PCA; the saved data are not standardised |
 | Batch correction | `removeBatchEffect`, only for exploration and figures (Q5) | statistical tests use batch as a covariate instead (Part 2); see Q5 for the risks |
 
-## Remove the proteins with missing values
+### Remove the proteins with missing values
 
 ```{r q4-na}
 length(proteins_with_na)   # number of proteins removed (expected: 21)
@@ -649,7 +649,7 @@ npx_f <- npx[, !(names(npx) %in% proteins_with_na)]
 ncol(npx_f) - 1   # number of proteins (expected: 1451)
 ```
 
-## Technical replicates of CXCL8, IL6 and TNF
+### Technical replicates of CXCL8, IL6 and TNF
 
 These three proteins are each measured on four Olink panels. For each protein we keep the replicate with the lowest percentage of values below the LOD (ties: the first in alphabetical order).
 
@@ -674,7 +674,7 @@ ncol(npx_f) - 1   # expected: 1442
 * CXCL8, IL6 and TNF were each measured on four panels (technical replicates of the same protein). For each protein we keep the replicate with the lowest percentage of values below the detection limit, because that one measures the protein most reliably (ties: first in alphabetical order). The other three are removed, so each protein counts only once. **Result: 1,451 → 1,442 proteins**.
 * We keep IL6_OID20911 (0.3% below LOD), TNF_OID20848 (0.1% below LOD) and CXCL8_OID20153 (all four replicates have 0% below LOD).
 
-## Filter on the detection limit (LOD)
+### Filter on the detection limit (LOD)
 
 The threshold is our own choice, so we first look at how many proteins different thresholds would remove. This filter uses only the detection limit and **never the age group**, so no group labels are used in the preprocessing.
 
@@ -699,7 +699,7 @@ ncol(npx_f) - 1      # expected: 1294
 
 **Interpretation:** 148 proteins have more than 50% of their values below the detection limit and are removed, leaving 1,294 proteins (1,442 → 1,294). These proteins mostly measure noise. The filter uses only the detection limit and never the age group, so no group labels are used in the preprocessing.
 
-## Overview of the protein filtering
+### Overview of the protein filtering
 
 | Step | Number of proteins |
 |---|---|
@@ -713,7 +713,7 @@ ncol(npx_f) - 1      # expected: 1294
 **Decision:** we keep a threshold of 50% (a stricter threshold of 20% would remove many more proteins, a looser one of 80% keeps too much noise). We filter only on the detection limit and never on age group, so no labels are used in the preprocessing.
 
 
-# Q5: Do samples cluster by the biology you care about, or by a technical factor?
+## Q5: Do samples cluster by the biology you care about, or by a technical factor?
 
 A PCA summarises the 1,294 proteins into a few new axes (principal components, PCs). PC1 captures the largest pattern of variation between the samples, PC2 the second largest, and so on. By colouring the samples in a PCA plot, we can see whether the main patterns in the data are **technical** (batch) or **biological** (age group). We do this before and after correcting for batch.
 
@@ -721,7 +721,7 @@ We make a PCA (`prcomp()`) of all samples on the 1,294 remaining proteins, befor
 
 For the batch correction we use `removeBatchEffect()` from the limma package. It removes the batch differences while protecting the age group, so that the age effect is not removed together with the batch effect.
 
-## Prepare the data
+### Prepare the data
 
 ```{r q5-setup, message=FALSE}
 library(limma)
@@ -742,7 +742,7 @@ mat_cor <- t(removeBatchEffect(t(mat), batch = meta$olink_batch_id, design = des
 * No missing values are left (`prcomp()` does not work with missing values), so the PCA can use all 867 samples and 1,294 proteins.
 * `mat` is the uncorrected data; `mat_cor` is the batch-corrected data. 
 
-## PCA before and after batch correction
+### PCA before and after batch correction
 
 ```{r q5-pca}
 pca_before <- prcomp(mat, scale. = TRUE)
@@ -772,7 +772,7 @@ scores_after <- pca_after$x[, 1:5] %>% as.data.frame() %>%
 * After correction, PC1 drops from 25.7% to 16.6% and PC3 from 5.9% to 4.0%. The removed variation is largely the batch effect. 
 * PC2 keeps the same share (9.0%), but its content changes: before correction it mainly reflects batch, after correction partly age group (see the R² table below).
 
-## PCA plots before and after batch correction side by side
+### PCA plots before and after batch correction side by side
 
 ```{r q5-plots-combined, fig.width = 10, fig.height = 4.5}
 # put both score tables under each other, with a column saying which one it is
@@ -814,7 +814,7 @@ saveRDS(p_pca_after_small,  "figures/report_B.rds")
 
 **Interpretation:** each point is one sample, coloured by batch and shaped by age group. **Before correction**, the samples form clear groups by colour (batch): PC1 separates batch Q-04064 from the rest, and PC2 separates Q-02017 and 20212223 from the other batches. The age groups (shapes) are mixed. **After correction**, the colours are mixed, so batch no longer drives the main patterns.
 
-## How much of each component is explained by batch, age group and donor?
+### How much of each component is explained by batch, age group and donor?
 
 The plots only show PC1 and PC2. To put a number on what each of the first five components represents, we calculate the **adjusted R²** of batch, age group and donor for each component: the share of the variation in that component explained by the differences between the groups. This is the same idea as the batch R² per protein in Q3.
 
@@ -868,7 +868,7 @@ r2_after
 * **After correction**, batch explains nothing anymore, and **age group** becomes visible in PC2 and PC5. So there is a real biological age signal in the data, which was hidden behind the batch effect.
 * **Donor** explains a large part of most components: samples of the same person are very similar. This confirms that the repeated measurements are not independent (see Q1), which is why Part 2 uses one sample per donor.
 
-## Do the flagged samples dominate the PCA?
+### Do the flagged samples dominate the PCA?
 
 In Q3 we kept 17 samples with an unusually wide spread. Unusual samples can pull a principal component towards themselves, so here we check that they do not drive the PCA.
 
@@ -903,7 +903,7 @@ pca_k$x[, 1:5] %>% as.data.frame() %>%
 **Interpretation:** without the 17 flagged samples, PC1 explains 15.6% (instead of 16.6%), and age group still explains 29% of PC2 and 30% of PC5 (instead of 31% and 28%). The results hardly change, so the flagged samples do not dominate the PCA, and we keep them in the analysis.
 
 
-## Conclusion Q5 and summary table
+### Conclusion Q5 and summary table
 
 | | Before correction | After correction |
 |---|---|---|
@@ -920,7 +920,7 @@ pca_k$x[, 1:5] %>% as.data.frame() %>%
 
 * **Risks of batch correction**: batch and age group are partly confounded (batch 20201752 is 76% young), so a strong correction can reduce a real age effect. The correction also uses the label `subject.ageGroup`, which can leak information into a classifier (Part 4). We therefore keep both datasets and use the corrected data only for exploration and figures; statistical tests use the uncorrected data with batch as a covariate (Part 2).
 
-# Q6: Is the preprocessed dataset suitable for the types of questions you want to answer in the next parts?
+## Q6: Is the preprocessed dataset suitable for the types of questions you want to answer in the next parts?
 
 Yes, after preprocessing, the dataset contains 867 samples from 96 donors and 1,294 proteins, without missing values. It is suitable for testing differences between young and older adults (Parts 2 and 3) and for machine learning (Part 4), as long as the following points are taken into account:
 
@@ -935,7 +935,7 @@ Yes, after preprocessing, the dataset contains 867 samples from 96 donors and 1,
 | **Removed proteins** | 187 of 1,481 removed: 9 merged duplicates, 21 with missing values, 9 replicates, 148 below LOD (Q4) | Check that proteins needed for a hypothesis are still in the data; otherwise use the unfiltered data where possible (e.g. CGA in Part 2) |
 
 
-# Save the data for Parts 3-4
+## Save the data for Parts 2-3-4
 
 | File | Content | Used for |
 |---|---|---|
@@ -953,10 +953,10 @@ write_csv(as.data.frame(mat_cor) %>% rownames_to_column("sample_kit_id"),
           "results/olink_filtered_batchcorrected.csv")
 ```
 
-**PART 2: Research question and multivariable model**
+# **PART 2: Research question and multivariable model**
 
 
-# Introduction
+## Introduction
 
 
 | | Hypothesis |
@@ -968,22 +968,22 @@ write_csv(as.data.frame(mat_cor) %>% rownames_to_column("sample_kit_id"),
 | **Covariates** | CMV status, batch |
 | **Model** | Multiple linear regression (`lm`) with interaction term |
 
-**Why these two hypotheses?**
+**Why this hypothesis?**
 
 * **CGA** is the shared α-subunit of the hormones LH, FSH, TSH and hCG. After menopause, LH and FSH rise strongly in women. Our older women (55–65 years) are mostly post-menopausal, while the young women (25–36 years) are not. We therefore expect a much stronger age effect on CGA in women than in men.
 
-# Data
+## Data
 
-## Load the data
+### Load the data
 
 We use two files created at the end of Part 1:
 
 * metadata_clean.csv: the cleaned sample metadata.
-* olink_merged_unfiltered.csv: the protein data after merging the duplicate assays, before protein filtering. We need the unfiltered data because CGA (hypothesis 2) was removed by the filters in Part 1 (see hypothesis 2).
+* olink_merged_unfiltered.csv: the protein data after merging the duplicate assays, before protein filtering. We need the unfiltered data because CGA was removed by the filters in Part 1.
 
 Batch IDs are read as text because some contain letters.
 
-```{r load}
+```{r load-part2}
 library(tidyverse)
 library(car)      # for vif()
 
@@ -1000,14 +1000,14 @@ meta <- meta %>%
          cmv_status = as.factor(cmv_status),
          olink_batch_id = as.factor(olink_batch_id))
 ```
-## Select one sample per donor
+### Select one sample per donor
 
 Most donors gave several blood samples; 867 samples from 96 donors. Samples from the same person are not independent, so we use one sample per donor: the first visit of the study, **Flu Year 1 Day 0**, which was taken before vaccination.
 
 ```{r d0}
 d0 <- meta %>%
   filter(sample.visitName == "Flu Year 1 Day 0") %>%
-  left_join(npx %>% select(sample_kit_id, GDF15, CGA), by = "sample_kit_id") %>%
+  left_join(npx %>% select(sample_kit_id, CGA), by = "sample_kit_id") %>%
   mutate(olink_batch_id = factor(olink_batch_id))   # keep only batches present at Day 0
 
 nrow(d0)                               # number of samples
@@ -1017,13 +1017,13 @@ table(d0$olink_batch_id)             # number of samples per batch
 
 **Interpretation:** 92 samples from 92 different donors, so every donor appears exactly once and the observations are independent.
 
-* The samples come from 4 batches. Batch 20212223 contains only 4 samples, so its effect will be estimated imprecisely (checked in the sensitivity analysis of hypothesis 2).
+* The samples come from 4 batches. Batch 20212223 contains only 4 samples, so its effect will be estimated imprecisely (checked in the sensitivity analysis below).
 * NPX is already on a log2 scale: +1 NPX means a 2-fold higher protein level.
 
 
-# Hypothesis: CGA, age and sex
+## Hypothesis: CGA, age and sex
 
-## Background and research question
+### Background and research question
 
 CGA is the shared α-subunit of the hormones LH, FSH, TSH and hCG. After menopause, LH and FSH rise strongly in women. The older women in this study (55–65 years) are mostly post-menopausal, while the young women (25–36 years) are not. We therefore expect a much stronger age effect on CGA in women than in men.
 
@@ -1042,7 +1042,7 @@ CGA was excluded from the filtered data in Part 1 because it was not measured in
 | CMV status | Covariate (as in the paper) | Binary |
 | Batch | Technical covariate | Nominal |
 
-## Data check
+### Data check
 
 ```{r cga-check}
 sum(is.na(d0$CGA))                                       # expected: 0
@@ -1052,9 +1052,9 @@ table(d0$subject.ageGroup, d0$subject.biologicalSex)     # group sizes
 * CGA is measured in all 92 samples.
 * An interaction compares four groups. All four age × sex groups have 20–26 donors, and sex is evenly distributed across the age groups.
 
-## Exploration
+### Exploration
 
-### Summary statistics
+#### Summary statistics
 
 ```{r cga-describe}
 d0 %>%
@@ -1076,7 +1076,7 @@ d0 %>%
 * The age difference is much larger in women, which suggests an interaction between age and sex. We test this formally in the model.
 * Young women have the largest spread (SD 1.06).
 
-### Figure
+#### Figure
 
 ```{r cga-plot, fig.width = 7, fig.height = 4.5}
 p_cga <- ggplot(d0, aes(x = subject.ageGroup, y = CGA, fill = subject.ageGroup)) +
@@ -1109,7 +1109,7 @@ saveRDS(p_cga_small, "figures/report_C.rds")
 
 The figure shows the interaction visually: the difference between the two age groups is much larger in women than in men. Young women also show the largest spread.
 
-## Model
+### Model
 
 We use **linear regression with an interaction term** between age group and sex, adjusted for CMV status and batch. The `*` in the formula fits both main effects and their interaction. With women and young adults as reference groups:
 
@@ -1123,7 +1123,7 @@ m_int <- lm(CGA ~ subject.ageGroup * subject.biologicalSex + cmv_status +
 summary(m_int)
 ```
 
-### Age effect in men
+#### Age effect in men
 
 To get the age effect in men with its own p-value, we fit the same model again with men as the reference group. We do this by changing the order of the factor levels.
 
@@ -1136,7 +1136,7 @@ m_int_men <- lm(CGA ~ subject.ageGroup * subject.biologicalSex + cmv_status +
                   olink_batch_id, data = d0_men_ref)
 summary(m_int_men)   # the row "subject.ageGroupOlder Adult" is now the age effect in men
 ```
-### Results
+#### Results
 
 95% confidence intervals = estimate ± 1.96 × Std. Error (from the `summary()` output).
 
@@ -1153,7 +1153,7 @@ summary(m_int_men)   # the row "subject.ageGroupOlder Adult" is now the age effe
 **Answer to the research question:** the interaction term is highly significant, so we reject H0. The age effect on CGA differs strongly between men and women: CGA rises with age in both sexes, but much more in women (~5.3-fold) than in men (~1.5-fold).
 
 
-## Assumptions
+### Assumptions
 
 ```{r cga-assumptions, fig.height = 7}
 par(mfrow = c(2, 2))
@@ -1187,7 +1187,7 @@ Two assumptions are not fully met:
 Because these violations could affect the p-values, we check whether the conclusion is robust.
 
 
-## Sensitivity analyses
+### Sensitivity analyses
 
 **1. Without batch 20212223.** This batch contains only 4 samples but had a large coefficient.
 
@@ -1225,7 +1225,7 @@ coeftest(m_int, vcov = vcovHC(m_int, type = "HC3"))
 
 **The results are robust:** the small batch and the unequal variance do not change the conclusion. With robust standard errors, the interaction stays the same (−1.83) and remains highly significant; the CI is even slightly narrower. The Wilcoxon test cannot test the interaction and does not adjust for batch or CMV status. We only use it to check that the age effects within each sex hold without the normality assumption; the linear model remains the main result.
 
-## Conclusion and limitations
+### Conclusion and limitations
 
 **Results.** 
 CGA increased with age in both sexes, but much more strongly in women. In older compared with young women, CGA was 2.41 NPX higher (95% CI 1.98–2.84, p < 0.001; about 5-fold), whereas in men the increase was 0.57 NPX (95% CI 0.13–1.01, p = 0.013; about 1.5-fold). The age × sex interaction was highly significant (−1.83 NPX, 95% CI −2.44 to −1.23, p < 0.001), and the model explained 74% of the variance in CGA. Residual spread was larger in young women, and residuals deviated from normality at the tails; however, results were unchanged after excluding a batch with only four samples and with robust (HC3) standard errors, and non-parametric tests confirmed the age effects within each sex.
@@ -1242,15 +1242,15 @@ The age effect on CGA differs strongly between men and women.
 * CGA could only be analysed at a timepoint where it was measured in all samples (not in batch Q-04064, which contains mostly Flu Year 2 and 3 samples).
 * The study is cross-sectional: we compare two age groups, not the same people over time.
 
-**PART 3: Multiple testing**
+# **PART 3: Multiple testing**
 
-#Introduction
+## Introduction
 
 Research question: Which plasma proteins differ in abundance between young and older adults, after adjusting for sex, CMV status and batch? 
 
 We tested all 1,294 proteins that remained after preprocessing (Part 1).
 
-#Loading required packages
+## Loading required packages
 The packages "Tidyverse" and "limma" are already loaded in Part 1.
 
 ```{r}
@@ -1262,7 +1262,7 @@ library(pheatmap)
 
 Part 1 created `mat` (867 samples × 1,294 proteins, not batch-corrected) and the cleaned metadata `meta`, so the files are not read again. 
 
-#Loading preprocessed data
+## Loading preprocessed data
 
 ```{r}
 meta <- meta %>%
@@ -1280,7 +1280,7 @@ dim(mat)      # 867 1294
 dim(meta_s)   # 867 rows
 ```
 
-# Selecting one measurement per participant
+## Selecting one measurement per participant
 Age group is a property of the donor, and repeated samples of one donor are not independent. We therefore use one sample per donor: the earliest one.
 
 ```{r}
@@ -1316,14 +1316,14 @@ meta_p <- meta_p %>%
   mutate(olink_batch_id = droplevels(olink_batch_id))
 
 
-table(meta_p$olink_batch_id, meta_p$subject.ageGroup)   # nu nog 4 batches
+table(meta_p$olink_batch_id, meta_p$subject.ageGroup)   # 4 batches remain
 ```
 
 **Interpretation:**
 * 96 donors remain: 49 young and 47 older adults.
 * Only four of the six batches contain a first sample (Q-02017 and Q-04064 do not). Every remaining batch has both age groups, but the balance differs (batch 20201752: 32 young versus 10 older), so batch is included as a covariate.
 
-# Linear model per protein and multiple testing correction
+## Linear model per protein and multiple testing correction
 
 For each protein, `limma` fits a linear model (protein level ~ age group + sex + CMV status + batch). `eBayes` makes the variance estimates more stable by sharing information between proteins. P-values are corrected with the Benjamini–Hochberg procedure (FDR).
 
@@ -1368,7 +1368,7 @@ res
 
 **Interpretation:** of the 1,294 proteins tested, 371 had a raw p-value below 0.05 and 227 (17.5%) remained significant after correction (FDR < 0.05). Of these, 210 were higher and 17 lower in older adults. A positive log2 fold change means a higher level in older adults.
 
-# Visualisation of results: Volcano plot
+## Visualisation of results: Volcano plot
 
 ```{r}
 ## Create output directories
@@ -1403,7 +1403,7 @@ ggsave("figures/volcano_part3.png", p_volcano, width = 16, height = 11, units = 
 
 **Interpretation:** most significant proteins (red) lie on the right, so they are higher in older adults. CXCL17 stands out (log2 fold change 1.30, adjusted p = 1.0 × 10⁻²²). The 15 proteins with the lowest adjusted p-value are labelled; with `check_overlap = TRUE` some labels can be hidden.
 
-# Selection of 15 top hits of results
+## Selection of 15 top hits of results
 
 ```{r}
 top_hits <- res %>%
@@ -1419,7 +1419,7 @@ write_csv(top_hits, "results/part3_top_hits.csv")
 ```
 **Interpretation:** 14 of the top 15 proteins are higher in older adults; only RET is lower (log2 fold change −0.65). 
 
-# Visualisation of results: Heatmap
+## Visualisation of results: Heatmap
 
 Each protein is converted to a z-score (`scale = "row"`): red means higher and blue lower than the average of that protein across donors. Donors are ordered by age group.
 
@@ -1456,7 +1456,7 @@ dev.off()
 ```{r report-figures-part3}
 # compact volcano plot for the combined report figure
 p_volcano_small <- ggplot(res, aes(x = logFC, y = -log10(adj.P.Val), color = significant)) +
-  geom_point(size = 0.6, alpha = 0.7) +
+  geom_point(size = 0.3, alpha = 0.7) +
   geom_hline(yintercept = -log10(0.05), linetype = "dashed", linewidth = 0.3) +
   geom_text(data = res %>% slice_min(adj.P.Val, n = 10),
             aes(label = protein), size = 1.8, vjust = -0.6,
@@ -1508,7 +1508,7 @@ p_heat_small <- ggplot(heat_data, aes(x = donor, y = protein)) +
 saveRDS(p_heat_small, "figures/report_E.rds")
 ```
 
-# Exporting the results
+## Exporting the results
 
 ```{r}
 ## Export results to CSV
@@ -1517,13 +1517,12 @@ write_csv(res %>% select(protein, logFC, P.Value, adj.P.Val) %>%
           "results/part3_results.csv")
 ```
 
-# Conclusion
+## Conclusion
 
 227 of 1,294 proteins differ significantly between young and older adults (FDR < 0.05), mostly higher in older adults, with CXCL17 as the strongest association. This is an association in a cross-sectional comparison; batch and age group are partly confounded, so batch adjustment is imperfect.
-_id)
 
 
-**PART 4: Machine learning**
+# **PART 4: Machine learning**
 
 ```{r}
 library(tidyverse)
@@ -1559,7 +1558,7 @@ Our dataset contains repeated samples from the same donors (see part 1), and age
 |---|---|---|
 | Target | subject.ageGroup | Young Adult vs Older Adult |
 | Features | 1,294 protein NPX values | Main biological features |
-| Additional features | subject.CMVStatus, subject.biologicalSex | Account for CMV differences and sex differences |
+| Additional features | cmv_status, subject.biologicalSex | Account for CMV differences and sex differences |
 | Technical feature | olink_batch_id | Account for technical batch variation |
 | Identifier | 	subject.subjectGuid, sample_kit_id | 	Identify donors, Match the protein and metadata tables |
 
@@ -2529,6 +2528,7 @@ p_rf <- ggplot(
     ),
     legend.position = "top"
   )
+p_rf
 ```
 Interpretation plot:
 - these results suggest that the random forest performs very well, but increasing tree depth does not improve its generalisation performance.
@@ -2692,7 +2692,7 @@ Conclusion:
 Limitations: 
 - Because we only have 92 donors and 1,294 protein predictors, even with cross-validation and regularization, perfect classification performance should be interpreted cautiously. Also, because age group and cohort are completely confounded in our dataset, we cannot conclude that the model is identifying biological ageing specifically.
 - We excluded cohort as a predictor because it would directly encode the target. However, excluding cohort does not necessarily eliminate the confounding as differences in sample collection, storage, recruitment or other technical/biological characteristics could also be reflected in the plasma protein profiles.
-- We need a larger sample size to be able 
+- We need a larger sample size to be able to validate these results in an independent cohort.
 
 ```{r report-figures-part4}
 # compact ROC curve for the combined report figure (original style)
