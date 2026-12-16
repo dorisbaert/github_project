@@ -1,10 +1,15 @@
 ---
-title: "R Notebook"
-output: html_notebook
+title: "Part 3: Multiple testing"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
 ---
 **PART 3: Multiple Testing Analysis**
 
 #Loading required packages
+
 ```{r}
 # Install once in the console (not in this notebook):
 # install.packages("tidyverse")
@@ -19,6 +24,7 @@ library(pheatmap)
 
 
 #Loading preprocessed data
+
 ```{r}
 mat <- read_csv("results/olink_filtered.csv") %>%
   column_to_rownames("sample_kit_id") %>%
@@ -44,6 +50,7 @@ dim(meta_s)   # 867 rows
 ```
 
 # Selecting one measurement per participant
+
 ```{r}
 ## select the earliest measurement for each participant
 meta_p <- meta_s %>%
@@ -80,6 +87,7 @@ table(meta_p$olink_batch_id, meta_p$subject.ageGroup)   # nu nog 4 batches
 
 
 # Linear model and multiple testing correction
+
 ```{r}
 ## Prepare protein expression matrix
 expr_g <- t(mat_p)      # limma wants proteins as rows
@@ -121,6 +129,7 @@ res
 
 
 # Visualisation of results: Volcano plot
+
 ```{r}
 ## Create output directories
 dir.create("figures", showWarnings = FALSE)
@@ -130,7 +139,7 @@ dir.create("results", showWarnings = FALSE)
 ```{r}
 ## Create volcano plot
 p_volcano <- ggplot(res, aes(x = logFC, y = -log10(adj.P.Val), color = significant)) +
-  geom_point(size = 1.5, alpha = 0.7) +
+  geom_point(size = 0.2, alpha = 0.7) +
   geom_hline(yintercept = -log10(0.05), linetype = "dashed") +
   geom_text(data = res %>% slice_min(adj.P.Val, n = 15),
             aes(label = protein), size = 3, vjust = -0.7,
@@ -154,6 +163,7 @@ ggsave("figures/volcano_part3.png", p_volcano, width = 16, height = 11, units = 
 
 
 # Selection of 15 top hits of results
+
 ```{r}
 top_hits <- res %>%
   slice_min(adj.P.Val, n = 15) %>%
@@ -169,6 +179,7 @@ write_csv(top_hits, "results/part3_top_hits.csv")
 
 
 # Visualisation of results: Volcano plot
+
 ```{r}
 # 1. De significante eiwitten
 sig_proteins <- res %>% slice_min(adj.P.Val, n = 15) %>% pull(protein)
@@ -202,7 +213,63 @@ pheatmap(expr_sig, scale = "row", cluster_cols = FALSE, cluster_rows = TRUE,
 dev.off()
 ```
 
+```{r report-figures-part3}
+# compact volcano plot for the combined report figure
+p_volcano_small <- ggplot(res, aes(x = logFC, y = -log10(adj.P.Val), color = significant)) +
+  geom_point(size = 0.6, alpha = 0.7) +
+  geom_hline(yintercept = -log10(0.05), linetype = "dashed", linewidth = 0.3) +
+  geom_text(data = res %>% slice_min(adj.P.Val, n = 10),
+            aes(label = protein), size = 1.8, vjust = -0.6,
+            hjust = "inward",                      # keeps labels inside the plot (e.g. CXCL17)
+            check_overlap = TRUE, show.legend = FALSE) +
+  scale_y_continuous(expand = expansion(mult = c(0.02, 0.12))) +   # extra space at the top
+  scale_color_manual(values = c("FALSE" = "grey60", "TRUE" = "firebrick"),
+                     labels = c("FALSE" = "n.s.", "TRUE" = "FDR < 0.05")) +
+  labs(x = "log2 FC (older vs young)", y = "-log10(adjusted p)", color = NULL) +
+  theme_classic(base_size = 7)
+
+saveRDS(p_volcano_small, "figures/report_D.rds")
+
+# compact heatmap for the combined report figure (ggplot, with the pheatmap colours)
+# z-score per protein, one column per donor, donors sorted by age group and batch
+heat_data <- mat_p[, sig_proteins] %>%
+  scale() %>%                                   # z-score per protein (column)
+  as.data.frame() %>%
+  rownames_to_column("sample_kit_id") %>%
+  left_join(meta_p %>% select(sample_kit_id, subject.ageGroup, olink_batch_id),
+            by = "sample_kit_id") %>%
+  arrange(subject.ageGroup, olink_batch_id) %>%
+  mutate(donor = row_number()) %>%              # position on the x-axis
+  pivot_longer(all_of(sig_proteins), names_to = "protein", values_to = "z")
+
+# protein order from hierarchical clustering (as in pheatmap), batch row on top
+protein_order <- sig_proteins[hclust(dist(t(scale(mat_p[, sig_proteins]))))$order]
+heat_data <- heat_data %>%
+  mutate(protein = factor(protein, levels = c(protein_order, "Batch")))
+
+annotation_rows <- heat_data %>% distinct(donor, subject.ageGroup, olink_batch_id)
+
+p_heat_small <- ggplot(heat_data, aes(x = donor, y = protein)) +
+  geom_tile(aes(fill = z)) +
+  geom_point(data = annotation_rows, aes(x = donor, y = "Batch", colour = olink_batch_id),
+             shape = 15, size = 1.1) +
+  facet_grid(~ subject.ageGroup, scales = "free_x", space = "free_x") +
+  scale_fill_gradientn(colours = colorRampPalette(rev(RColorBrewer::brewer.pal(7, "RdYlBu")))(100),
+                       limits = c(-3, 3), oob = scales::squish, name = "z-score") +
+  scale_colour_manual(values = c("20201752" = "#D3BA00", "20211036" = "#00DAE0",
+                                 "20211037" = "#82B7FF", "20212223" = "#00D65C"),
+                      name = "Batch") +
+  scale_x_continuous(expand = c(0, 0)) +
+  labs(x = NULL, y = NULL) +
+  theme_classic(base_size = 7) +
+  theme(axis.text.x = element_blank(), axis.ticks.x = element_blank(),
+        axis.line = element_blank(), panel.spacing = unit(0.5, "mm"))
+
+saveRDS(p_heat_small, "figures/report_E.rds")
+```
+
 # Exporting the results
+
 ```{r}
 ## Export results to CSV
 write_csv(res %>% select(protein, logFC, P.Value, adj.P.Val) %>%
